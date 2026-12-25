@@ -222,3 +222,14 @@ footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 7
 
 .spinner { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.mode-badge {
+  display: inline-flex; align-items: center; gap: 6px; margin: -6px 0 18px;
+  padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--accent);
+  border: 1px solid rgba(167,139,250,.3); background: rgba(167,139,250,.08);
+}
+
+.toggle-row { display: flex; flex-wrap: wrap; gap: 14px; margin: 4px 0 8px; }
+.toggle-row label { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.toggle-row input { accent-color: var(--accent); width: 16px; height: 16px; }

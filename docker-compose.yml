@@ -1,0 +1,36 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+
+  api:
+    build: ./server
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379
+      ARTIFACT_DIR: /shared
+    volumes:
+      - artifacts:/shared
+    ports:
+      - "8787:8787"
+    depends_on:
+      - redis
+
+  worker:
+    build: ./worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      API_URL: http://api:8787
+      ARTIFACT_DIR: /shared
+    volumes:
+      - artifacts:/shared
+    depends_on:
+      - api
+
+volumes:
+  redis-data:
+  artifacts:

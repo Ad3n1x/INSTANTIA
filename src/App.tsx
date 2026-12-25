@@ -10,6 +10,9 @@ import {
 import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
+import {
+  createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForHybridJob,
+} from './lib/api'
 
 const EXAMPLES = [
   { label: 'YouTube video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
@@ -42,6 +45,22 @@ function loadHistory(): HistoryItem[] {
 
 type Phase = 'idle' | 'loading-meta' | 'ready' | 'generating' | 'done' | 'error'
 
+const STAGE_LABELS: Record<string, string> = {
+  queued: 'Waiting for a render worker',
+  claimed: 'Render worker claimed the job',
+  preparing: 'Preparing the storyboard',
+  generating_visuals: 'Preparing visual assets',
+  generating_ai_clip: 'Generating AI video clips on the GPU',
+  writing_captions: 'Writing captions',
+  synthesizing_narration: 'Synthesizing narration',
+  rendering_motion_graphics: 'Rendering HyperFrames motion graphics',
+  encoding_mp4: 'Encoding the final MP4',
+  rendering_browser: 'Rendering the browser fallback',
+  completed: 'Video ready',
+  failed: 'Render failed',
+  canceled: 'Render canceled',
+}
+
 export default function App() {
   const [input, setInput] = useState('')
   const [meta, setMeta] = useState<LinkMeta | null>(null)
@@ -49,12 +68,19 @@ export default function App() {
   const [error, setError] = useState('')
   const [templateId, setTemplateId] = useState<TemplateId>('cinematic')
   const [aspect, setAspect] = useState<AspectId>('16:9')
-  const [duration, setDuration] = useState(12)
+  const [duration, setDuration] = useState(18)
+  const [aiClips, setAiClips] = useState(true)
+  const [narration, setNarration] = useState(true)
+  const [music, setMusic] = useState(false)
   const [progress, setProgress] = useState(0)
   const [videoUrl, setVideoUrl] = useState<string | null>(null)
   const [videoSize, setVideoSize] = useState(0)
+  const [outputFormat, setOutputFormat] = useState<'mp4' | 'webm'>('webm')
+  const [captionsUrl, setCaptionsUrl] = useState<string | null>(null)
+  const [stage, setStage] = useState('queued')
   const [history, setHistory] = useState<HistoryItem[]>(loadHistory)
   const inputRef = useRef<HTMLInputElement>(null)
+  const generationController = useRef<AbortController | null>(null)
 
   const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
   const busy = phase === 'loading-meta' || phase === 'generating'
@@ -64,6 +90,7 @@ export default function App() {
   }, [history])
 
   useEffect(() => { inputRef.current?.focus() }, [])
+  useEffect(() => () => generationController.current?.abort(), [])
 
   const analyze = useCallback(async (raw: string) => {
     const url = normalizeUrl(raw)
@@ -90,29 +117,58 @@ export default function App() {
     if (!busy) void analyze(input)
   }
 
+  const completeGeneration = (url: string, size: number, format: 'mp4' | 'webm', captions: string | null = null) => {
+    if (!meta) return
+    setVideoUrl(url)
+    setVideoSize(size)
+    setOutputFormat(format)
+    setCaptionsUrl(captions)
+    setPhase('done')
+    setHistory((h) => [
+      {
+        url: meta.url, title: meta.title, kindLabel: meta.kindLabel,
+        template: template.name, aspect, duration, createdAt: Date.now(),
+      },
+      ...h.filter((x) => x.url !== meta.url),
+    ])
+  }
+
   const onGenerate = async () => {
     if (!meta || phase === 'generating') return
+    setError('')
     setPhase('generating')
     setProgress(0)
+    setStage('queued')
     setVideoUrl(null)
+    setCaptionsUrl(null)
+    generationController.current?.abort()
+    const controller = new AbortController()
+    generationController.current = controller
     try {
-      const blob = await generateVideo({
-        meta, template, aspect, durationSec: duration,
-        onProgress: setProgress,
-      })
-      const url = URL.createObjectURL(blob)
-      setVideoUrl(url)
-      setVideoSize(blob.size)
-      setPhase('done')
-      setHistory((h) => [
-        {
-          url: meta.url, title: meta.title, kindLabel: meta.kindLabel,
-          template: template.name, aspect, duration, createdAt: Date.now(),
-        },
-        ...h.filter((x) => x.url !== meta.url),
-      ])
-    } catch {
-      setError('Video generation failed in this browser. Try a shorter duration or another template.')
+      if (hybridApiEnabled) {
+        const job = await createHybridJob({
+          url: meta.url, template: templateId, aspect, durationSec: duration,
+          aiClips, narration, music,
+        })
+        setStage(job.stage)
+        const result = await waitForHybridJob(job.id, (update) => {
+          setProgress(update.progress)
+          setStage(update.stage)
+        }, controller.signal)
+        const url = hybridDownloadUrl(result)
+        if (!url) throw new Error('The render finished without a downloadable artifact')
+        completeGeneration(url, result.size || 0, 'mp4', hybridCaptionsUrl(result))
+      } else {
+        setStage('rendering_browser')
+        const blob = await generateVideo({
+          meta, template, aspect, durationSec: duration,
+          onProgress: setProgress,
+        })
+        completeGeneration(URL.createObjectURL(blob), blob.size, 'webm')
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setError(error instanceof Error ? error.message : 'Video generation failed. Please try again.')
       setPhase('error')
     }
   }
@@ -122,7 +178,7 @@ export default function App() {
     const a = document.createElement('a')
     a.href = videoUrl
     const slug = meta.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'url2video'
-    a.download = `${slug}-${aspect.replace(':', 'x')}.webm`
+    a.download = `${slug}-${aspect.replace(':', 'x')}.${outputFormat}`
     a.click()
   }
 
@@ -157,8 +213,9 @@ export default function App() {
           <div className="hero-badge"><Sparkles size={13} /> Paste a link. Get a video.</div>
           <h1>Turn <span className="grad">any URL</span> into a<br />watchable video</h1>
           <p>
-            Drop in a webpage, article, YouTube video, or any link — URL2VIDEO reads it,
-            designs a styled video around it, and renders a real downloadable file right in your browser.
+            {hybridApiEnabled
+              ? 'Paste a link and our hybrid pipeline will storyboard it, generate AI clips on a GPU worker, add narration and captions, and encode a polished MP4.'
+              : 'Paste a link and explore the browser renderer. Configure VITE_API_URL to enable the hybrid GPU pipeline with AI clips, narration, captions, and MP4 output.'}
           </p>
 
           <form className="urlbar" onSubmit={onSubmit}>
@@ -241,6 +298,7 @@ export default function App() {
           {/* RIGHT — controls + result */}
           <div className="panel">
             <h3><Clapperboard size={17} /> Video studio</h3>
+            <div className="mode-badge">{hybridApiEnabled ? 'Hybrid GPU pipeline' : 'Browser fallback'}</div>
 
             <div className="ctrl-label">Template</div>
             <div className="seg">
@@ -277,12 +335,23 @@ export default function App() {
             <div className="dur-row">
               <Clock size={16} style={{ color: 'var(--muted)' }} />
               <input
-                type="range" min={6} max={30} step={1} value={duration}
+                type="range" min={6} max={60} step={1} value={duration}
                 onChange={(e) => setDuration(Number(e.target.value))}
                 disabled={busy}
               />
               <output>{duration}s</output>
             </div>
+
+            {hybridApiEnabled && (
+              <>
+                <div className="ctrl-label">Pipeline options</div>
+                <div className="toggle-row">
+                  <label><input type="checkbox" checked={aiClips} onChange={(e) => setAiClips(e.target.checked)} disabled={busy} /> AI clips</label>
+                  <label><input type="checkbox" checked={narration} onChange={(e) => setNarration(e.target.checked)} disabled={busy} /> Narration</label>
+                  <label><input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} disabled={busy} /> Music</label>
+                </div>
+              </>
+            )}
 
             <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy}>
               {phase === 'generating'
@@ -295,7 +364,9 @@ export default function App() {
                 <div className="progress-track">
                   <div className="progress-fill" style={{ width: `${progress}%` }} />
                 </div>
-                <div className="progress-text">Rendering {Math.round(progress)}% — keep this tab open</div>
+                <div className="progress-text">
+                  {STAGE_LABELS[stage] || stage} · {Math.round(progress)}%
+                </div>
               </div>
             )}
 
@@ -304,8 +375,13 @@ export default function App() {
                 <video className="result-video" src={videoUrl} controls playsInline loop />
                 <div className="result-meta">
                   <button className="btn-primary" onClick={download}>
-                    <Download size={17} /> Download .webm
+                    <Download size={17} /> Download .{outputFormat}
                   </button>
+                  {captionsUrl && (
+                    <a className="btn-ghost" href={captionsUrl} download={`${meta?.title.replace(/[^\w-]+/g, '-') || 'url2video'}.srt`}>
+                      <Download size={16} /> SRT
+                    </a>
+                  )}
                   <button className="btn-ghost" onClick={() => { setVideoUrl(null); setPhase('ready') }}>
                     Make another
                   </button>
@@ -333,7 +409,9 @@ export default function App() {
           <div className="how-card">
             <div className="num">3</div>
             <h4>Download the video</h4>
-            <p>Rendering happens on a canvas in your browser — no uploads, no servers. You get a real .webm file to share anywhere.</p>
+            <p>{hybridApiEnabled
+              ? 'The API queues the job, the GPU worker generates visuals and narration, and HyperFrames/FFmpeg assemble the final MP4.'
+              : 'The browser fallback uses Canvas + MediaRecorder. Connect the API and GPU worker for the full hybrid pipeline.'}</p>
           </div>
         </section>
 
@@ -372,7 +450,9 @@ export default function App() {
           )}
         </section>
 
-        <footer>URL2VIDEO — videos rendered 100% in your browser. No uploads, no tracking.</footer>
+        <footer>{hybridApiEnabled
+          ? 'URL2VIDEO — hybrid AI + motion-graphics pipeline. GPU rendering runs on your configured worker.'
+          : 'URL2VIDEO — browser fallback active. Connect the API for the full hybrid pipeline.'}</footer>
       </div>
     </div>
   )

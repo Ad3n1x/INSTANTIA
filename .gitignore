@@ -1,6 +1,10 @@
 node_modules
 dist
 dist-ssr
+.venv/
+var/
+__pycache__/
+*.pyc
 *.local
 *.tsbuildinfo
 .DS_Store
