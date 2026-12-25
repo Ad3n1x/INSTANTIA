@@ -110,3 +110,11 @@ test('exploration maps same-origin pages and records controls without submitting
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
+
+test('allowed origin input must be an explicit list', async () => {
+  await assert.rejects(() => explorePublicWebsite('https://example.com', {
+    directory: '/tmp/instantia-test', allowedOrigins: 'https://other.example',
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    browserLauncher: async () => { throw new Error('unexpected launch') },
+  }), /Allowed origins must be an array/)
+})
