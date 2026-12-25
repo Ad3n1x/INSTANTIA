@@ -25,32 +25,34 @@ jobs:
         run: |
           set -euo pipefail
           tag="phonon-voices-v1"
-          model_revision="92741c5b07d085ff840e26fea8ce43110b87852f"
-          voices_revision="6eb682034a8b7ddf8b0cc14664975b93f1bcb403"
-          model_base="https://huggingface.co/gradium/phonon-31m-en/resolve/${model_revision}"
-          voices_base="https://huggingface.co/gradium/phonon-voices/resolve/${voices_revision}/voices"
+          # This public mirror contains unmodified Apache-2.0 Phonon files. The
+          # hashes below pin the exact upstream model and voice embeddings.
+          source_base="https://github.com/Zehlewi/phonon-voices/releases/download/v1"
           directory="${RUNNER_TEMP}/phonon-voices"
           mkdir -p "${directory}"
 
           download() {
-            curl --fail --location --retry 5 --retry-delay 2 --output "$2" "$1"
-            test "$(stat -c '%s' "$2")" -gt 1000
+            local name="$1"
+            local expected="$2"
+            echo "Downloading ${name}"
+            curl --fail --location --retry 5 --retry-delay 2 --output "${directory}/${name}" "${source_base}/${name}"
+            echo "${expected}  ${directory}/${name}" | sha256sum --check
           }
 
-          download "${model_base}/config.json" "${directory}/phonon-config.json"
-          download "${model_base}/tokenizer.json" "${directory}/phonon-tokenizer.json"
-          download "${model_base}/tokenizer.model" "${directory}/phonon-tokenizer.model"
-          download "${model_base}/model.q8.gguf" "${directory}/phonon-model.q8.gguf"
-          download "${model_base}/default-voice.safetensors" "${directory}/phonon-reuben.safetensors"
-          download "${voices_base}/LMDIYE0Oa377Qh6Z.safetensors" "${directory}/phonon-easton.safetensors"
-          download "${voices_base}/6MFfc37kq0sBjBjy.safetensors" "${directory}/phonon-sterling.safetensors"
-          download "${voices_base}/NbpkqMVS3CJeq2j8.safetensors" "${directory}/phonon-zoey.safetensors"
-          download "${voices_base}/6PWnV0Nq4wu7RVBT.safetensors" "${directory}/phonon-maeve.safetensors"
+          download config.json b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85
+          download tokenizer.json 691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936
+          download model.q8.gguf a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae
+          download voice-reuben.safetensors dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a
+          download voice-easton.safetensors 45c582673cb20edb04ddcca2b5a8865ddfb0a82599efadb269021e87d20fbdd4
+          download voice-sterling.safetensors 0447c106505097813fd0101518973934e288341b187adbfb2d0bf9b4c9a0c02e
+          download voice-zoey.safetensors 97c7f8c253413574406ab80dd23f49c3ebb2517163b00a9bf86b9c4cf43e7e23
+          download voice-maeve.safetensors 56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844
+          download LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
           if ! gh release view "${tag}" >/dev/null 2>&1; then
             gh release create "${tag}" \
               --title "Natural Phonon voices" \
-              --notes "Pinned Phonon 31M English model and natural voice embeddings for URL2VIDEO."
+              --notes "Pinned Apache-2.0 Phonon 31M English model and natural voice embeddings for URL2VIDEO."
           fi
           gh release upload "${tag}" "${directory}"/* --clobber
-          gh release view "${tag}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
+          gh release view "${tag}" --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
