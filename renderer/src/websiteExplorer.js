@@ -109,7 +109,7 @@ export async function explorePublicWebsite(inputUrl, {
         await route.fulfill({
           status: 200,
           headers: { 'content-type': result.contentType || 'application/octet-stream' },
-          body: result.body,
+          body: request.method() === 'HEAD' ? Buffer.alloc(0) : result.body,
         })
       } catch {
         await route.abort('blockedbyclient')
