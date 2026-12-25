@@ -7,13 +7,24 @@ URL2VIDEO turns a URL into a narrated MP4 with an SRT caption file using a hybri
 ```text
 Vercel / React frontend
         |
-        v
-Express API  ---- job queue (Redis in production, memory for local tests)
+        +-- Analyze: POST /api/analyze
+        |          |
+        |          v
+        |    Express API ---- job queue (Redis in production, memory for local tests)
+        |          |
+        |          v
+        |    Python analysis worker: bounded public-page reader
+        |          |
+        |          +-- key points, images, sources, and coverage warnings
+        |          |
+        |          +-- optional analysisJobId reused by the render job
         |
-        v
-Python GPU worker (provider agnostic)
-        |
-        +-- Wan2.2 A14B / Diffusers or ComfyUI     (AI image/video clips)
+        +-- Generate: POST /api/jobs
+                   |
+                   v
+        Python GPU worker (provider agnostic)
+                   |
+                   +-- Wan2.2 A14B / Diffusers or ComfyUI     (AI image/video clips)
         +-- Piper                                 (local narration)
         +-- HyperFrames + GSAP/CSS                (motion graphics)
         +-- FFmpeg                                (MP4 encoding and audio mix)
@@ -22,7 +33,9 @@ Python GPU worker (provider agnostic)
 Shared artifact volume or object storage -> download URL
 ```
 
-The frontend uses the hybrid API when `VITE_API_URL` is set and Hybrid GPU mode is selected. The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve in the browser studio for natural neural narration. A clearly labeled Canvas/MediaRecorder compatibility path is used when WebCodecs is unavailable; some Chromium builds need a smaller canvas for that path. Narration and music are mixed into the audio track so they are present in preview and downloads. The pinned model and voice files are served from `public/phonon` on the app's own origin; if neural narration is unavailable, a self-contained eSpeak-NG compatibility voice is used and clearly labeled as a fallback. This browser flow does not pretend that a GPU pipeline is running, and cross-origin websites cannot always be captured by a browser.
+When the API is configured, **Analyze** queues a worker analysis instead of asking the browser to bypass CORS. The reader extracts visible headings, paragraphs, images, and source URLs, then creates key points and a content-aware storyboard. For supported public Instagram, TikTok, and YouTube profile pages it can read up to five visible public post links; coverage and blocked-page warnings are shown in the studio. It does not execute JavaScript, access private/login-only content, or claim to have read an entire feed when only a sample is available. A render job can reuse the completed analysis through `analysisJobId`; if page reading fails, the render falls back to the existing metadata plan.
+
+The frontend uses the hybrid API when `VITE_API_URL` is set and Hybrid GPU mode is selected. Set it to `same-origin` (or `/`) to use relative `/api` requests with the Vite dev/preview proxy, or set a publicly reachable API URL. The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve in the browser studio for natural neural narration. A clearly labeled Canvas/MediaRecorder compatibility path is used when WebCodecs is unavailable; some Chromium builds need a smaller canvas for that path. Narration and music are mixed into the audio track so they are present in preview and downloads. The pinned model and voice files are served from `public/phonon` on the app's own origin; if neural narration is unavailable, a self-contained eSpeak-NG compatibility voice is used and clearly labeled as a fallback. This browser flow does not pretend that a GPU pipeline is running, and cross-origin websites cannot always be captured by a browser.
 
 ## Open-source stack
 
@@ -50,7 +63,7 @@ python3 -m venv .venv
 npm run dev
 ```
 
-`npm run dev` starts Vite and the API. With no `VITE_API_URL`, the frontend uses its narrated browser renderer. To exercise the hybrid API, configure Redis and start the worker as described below, then choose Hybrid GPU mode in the studio. Browser fallback output is MP4 when WebCodecs is available and may be WebM rather than MP4 depending on the compatibility recorder; the download is labeled with its actual format.
+`npm run dev` starts Vite and the API. With no `VITE_API_URL`, the frontend uses its narrated browser renderer. For the queued analysis + hybrid flow, set `VITE_API_URL=same-origin` and optionally `API_PROXY_TARGET` (default `http://127.0.0.1:8787`), configure Redis, and start the worker as described below. The browser then calls relative `/api` URLs and Vite proxies them server-side. Alternatively, set `VITE_API_URL` to a publicly reachable API URL. Choose Hybrid GPU mode in the studio. Browser fallback output is MP4 when WebCodecs is available and may be WebM rather than MP4 depending on the compatibility recorder; the download is labeled with its actual format.
 
 ## Docker Compose: API + queue + worker
 
@@ -102,8 +115,9 @@ See [`worker/README.md`](worker/README.md) for the ComfyUI/Docker alternative an
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| `GET` | `/api/meta?url=…` | Analyze a link and return metadata for the studio |
-| `POST` | `/api/jobs` | Create a validated hybrid render job |
+| `GET` | `/api/meta?url=…` | Return basic link metadata for the studio |
+| `POST` | `/api/analyze` | Queue bounded public-page/profile analysis |
+| `POST` | `/api/jobs` | Create a validated hybrid render job; optionally pass `analysisJobId` |
 | `GET` | `/api/jobs/:id` | Poll status, stage, progress, and download URL |
 | `POST` | `/api/jobs/:id/cancel` | Cancel a queued/active job |
 | `GET` | `/api/jobs/:id/download` | Download the completed MP4 |
@@ -112,7 +126,7 @@ See [`worker/README.md`](worker/README.md) for the ComfyUI/Docker alternative an
 | `POST` | `/api/worker/jobs/:id` | Report worker progress or artifacts |
 | `GET` | `/api/health` | API and queue health |
 
-Set `REDIS_URL` for a multi-replica production API. Set `WORKER_TOKEN` and use TLS between the API and worker. The worker blocks private-network asset downloads and the API confines downloads to its artifact directory.
+Set `REDIS_URL` for a multi-replica production API. Set `WORKER_TOKEN` and use TLS between the API and worker. The worker blocks credentials, private-network page/asset URLs, excessive redirects, and HTML responses over 2 MB; profile reading is capped at five posts. The API confines downloads to its artifact directory and does not expose the reader’s raw document text to the browser.
 
 ## Frontend deployment
 

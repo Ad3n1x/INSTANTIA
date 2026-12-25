@@ -67,7 +67,31 @@ export function defaultNarrationScript(meta: LinkMeta, durationSec: number): str
   const title = !rawTitle || rawTitle.replace(/^www\./, '') === hostname.replace(/^www\./, '')
     ? `Welcome to ${hostname}.`
     : fitSentence(rawTitle, Math.max(3, Math.floor(maxWords * 0.28)))
-  const description = cleanText(meta.description)
+
+  const analysisPoints = (Array.isArray(meta.analysis?.keyPoints) ? meta.analysis.keyPoints : [])
+    .filter((point) => typeof point === 'string')
+    .map((point) => cleanText(point))
+    .filter(Boolean)
+    .slice(0, 4)
+  if (analysisPoints.length) {
+    const analysisCta = `Visit ${hostname} to learn more.`
+    const selected: string[] = []
+    for (const point of analysisPoints) {
+      const used = wordCount([title, ...selected, analysisCta].join(' '))
+      const remaining = maxWords - used - 1
+      if (remaining < 3) break
+      const fitted = fitSentence(point, remaining)
+      const candidate = [title, ...selected, fitted, analysisCta].join(' ')
+      if (wordCount(candidate) <= maxWords) {
+        selected.push(fitted)
+        if (wordCount(candidate) >= maxWords * 0.85) break
+      }
+    }
+    const full = [title, ...selected, analysisCta].join(' ')
+    if (selected.length && wordCount(full) <= maxWords) return full
+  }
+
+  const description = cleanText(meta.description || meta.analysis?.description || '')
   const descriptionSentence = description
     ? fitSentence(description, Math.max(4, Math.floor(maxWords * 0.42)))
     : 'Explore this link and discover what it offers.'

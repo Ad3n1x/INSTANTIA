@@ -14,6 +14,8 @@ from media import (
     write_placeholder_png,
     write_srt,
 )
+from page_reader import analyze_public_page
+from plan import build_plan
 
 
 class JobCancelled(RuntimeError):
@@ -45,6 +47,43 @@ class Pipeline:
         if current.get('status') == 'canceled':
             raise JobCancelled('Job was canceled')
 
+    def _merged_meta(self, job, analysis):
+        meta = dict(job.get('meta') or {})
+        meta['url'] = job.get('url') or meta.get('url') or analysis.get('sourceUrl')
+        for key in ('title', 'description'):
+            if analysis.get(key):
+                meta[key] = analysis[key]
+        if not meta.get('image') and analysis.get('images'):
+            meta['image'] = analysis['images'][0]
+        if not meta.get('hostname'):
+            meta['hostname'] = meta.get('url') or analysis.get('sourceUrl') or ''
+        return meta
+
+    def _analyze(self, job, job_id):
+        options = job.get('options') or {}
+        self.update(job_id, stage='reading_page', progress=5)
+        analysis = analyze_public_page(
+            job['url'],
+            cancel_check=lambda: self.ensure_active(job_id),
+            include_profile=options.get('includeProfile', True),
+        )
+        self.update(job_id, stage='analyzing_page', progress=65)
+        meta = self._merged_meta(job, analysis)
+        plan = build_plan(meta, options, analysis)
+        self.update(job_id, analysis=analysis, meta=meta, plan=plan)
+        return {**job, 'analysis': analysis, 'meta': meta, 'plan': plan}
+
+    def process_analysis(self, job):
+        job_id = job['id']
+        self.ensure_active(job_id)
+        self.update(job_id, status='processing', stage='reading_page', progress=5)
+        analyzed = self._analyze(job, job_id)
+        self.update(
+            job_id, status='completed', stage='analysis_complete', progress=100,
+            analysis=analyzed['analysis'], meta=analyzed['meta'], plan=analyzed['plan'],
+        )
+        return analyzed['analysis']
+
     def process(self, job):
         job_id = job['id']
         if not re.fullmatch(r'[A-Za-z0-9-]+', job_id):
@@ -52,7 +91,18 @@ class Pipeline:
         workdir = self.settings.artifact_dir / job_id
         workdir.mkdir(parents=True, exist_ok=True)
         self.ensure_active(job_id)
+        if job.get('kind') == 'analysis' or job.get('analysisOnly'):
+            return self.process_analysis(job)
         self.update(job_id, status='processing', stage='preparing', progress=2)
+        if job.get('url') and not job.get('analysis'):
+            try:
+                job = self._analyze(job, job_id)
+            except JobCancelled:
+                raise
+            except Exception as error:
+                # A blocked page should not prevent the metadata-based render.
+                print(f'Page analysis unavailable; using the existing storyboard: {error}', flush=True)
+                self.update(job_id, stage='preparing', progress=5)
         scenes = job['plan']['scenes']
         if not scenes:
             raise ValueError('Job has no storyboard scenes')

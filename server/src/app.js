@@ -11,13 +11,22 @@ import { normalizeUrl, parseJobInput, ValidationError } from './validation.js'
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
 
+function publicAnalysis(analysis) {
+  if (!analysis) return null
+  // The raw extracted document is useful to the worker but is not needed by
+  // the browser. Key points, sources, and coverage are enough for the UI.
+  const { text, ...safe } = analysis
+  return safe
+}
+
 function publicJob(job) {
   if (!job) return null
-  const { outputPath, captionsPath, ...safe } = job
+  const { outputPath, captionsPath, analysis, ...safe } = job
   return {
     ...safe,
-    downloadUrl: job.status === 'completed' ? `/api/jobs/${job.id}/download` : null,
-    captionsUrl: job.status === 'completed' && captionsPath ? `/api/jobs/${job.id}/captions` : null,
+    analysis: publicAnalysis(analysis),
+    downloadUrl: job.status === 'completed' && job.kind !== 'analysis' ? `/api/jobs/${job.id}/download` : null,
+    captionsUrl: job.status === 'completed' && job.kind !== 'analysis' && captionsPath ? `/api/jobs/${job.id}/captions` : null,
   }
 }
 
@@ -33,6 +42,18 @@ function safeArtifactPath(artifactDir, outputPath) {
   return resolved
 }
 
+function metaFromAnalysis(analysisJob) {
+  const analysis = analysisJob.analysis
+  const meta = { ...(analysisJob.meta || {}), url: analysisJob.url }
+  for (const key of ['title', 'description']) {
+    if (analysis[key]) meta[key] = analysis[key]
+  }
+  if (!meta.image && Array.isArray(analysis.images) && analysis.images[0]) {
+    meta.image = analysis.images[0]
+  }
+  return meta
+}
+
 export function createApp({
   store = new JobStore(config.redisUrl),
   metadataFetcher = fetchMeta,
@@ -44,6 +65,18 @@ export function createApp({
   app.use(cors({ origin: config.webOrigin || true }))
   app.use(express.json({ limit: '32kb' }))
 
+  async function enqueueJob({ kind = 'render', url, options, meta, analysis = null, analysisJobId = null, plan = null }) {
+    const now = new Date().toISOString()
+    const job = {
+      id: randomUUID(), kind, status: 'queued', stage: 'queued', progress: 0,
+      createdAt: now, updatedAt: now, url, options, meta, plan, analysis,
+      analysisJobId, analysisOnly: kind === 'analysis', needsAnalysis: kind === 'render' && !analysis,
+    }
+    await store.create(job)
+    await store.enqueue(job)
+    return job
+  }
+
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, queue: store.mode, pipeline: 'hybrid', timestamp: new Date().toISOString() })
   })
@@ -54,18 +87,40 @@ export function createApp({
     res.json(meta)
   }))
 
+  // Analyze is a separate queued operation. The worker reads public content,
+  // so the browser does not need to bypass CORS or perform a large download.
+  app.post('/api/analyze', asyncRoute(async (req, res) => {
+    const body = req.body || {}
+    const url = normalizeUrl(body.url)
+    const includeProfile = body.includeProfile ?? true
+    if (typeof includeProfile !== 'boolean') throw new ValidationError('includeProfile must be a boolean')
+    const meta = await metadataFetcher(url)
+    const job = await enqueueJob({
+      kind: 'analysis', url, options: { includeProfile }, meta,
+    })
+    res.status(202).json(publicJob(job))
+  }))
+
   app.post('/api/jobs', asyncRoute(async (req, res) => {
     const input = parseJobInput(req.body)
-    const meta = await metadataFetcher(input.url)
-    const plan = buildPlan(meta, input.options)
-    const now = new Date().toISOString()
-    const job = {
-      id: randomUUID(), status: 'queued', stage: 'queued', progress: 0,
-      createdAt: now, updatedAt: now, url: input.url, options: input.options,
-      meta, plan,
+    let meta
+    let analysis = null
+    if (input.analysisJobId) {
+      const analysisJob = await store.get(input.analysisJobId)
+      if (!analysisJob || analysisJob.kind !== 'analysis' || analysisJob.status !== 'completed' || !analysisJob.analysis) {
+        throw new ValidationError('Analysis is not ready')
+      }
+      if (analysisJob.url !== input.url) throw new ValidationError('Analysis URL does not match the render URL')
+      analysis = analysisJob.analysis
+      meta = metaFromAnalysis(analysisJob)
+    } else {
+      meta = await metadataFetcher(input.url)
     }
-    await store.create(job)
-    await store.enqueue(job)
+    const plan = buildPlan(meta, input.options, analysis)
+    const job = await enqueueJob({
+      kind: 'render', url: input.url, options: input.options, meta, analysis,
+      analysisJobId: input.analysisJobId, plan,
+    })
     res.status(202).json(publicJob(job))
   }))
 
@@ -85,7 +140,7 @@ export function createApp({
 
   app.get('/api/jobs/:id/download', asyncRoute(async (req, res) => {
     const job = await store.get(req.params.id)
-    if (!job || job.status !== 'completed') return res.status(404).json({ error: 'Video is not ready' })
+    if (!job || job.status !== 'completed' || job.kind === 'analysis') return res.status(404).json({ error: 'Video is not ready' })
     if (job.outputUrl) return res.redirect(job.outputUrl)
     if (!job.outputPath) return res.status(404).json({ error: 'Video artifact is missing' })
     const filePath = safeArtifactPath(artifactDir, job.outputPath)
@@ -101,7 +156,7 @@ export function createApp({
 
   app.get('/api/jobs/:id/captions', asyncRoute(async (req, res) => {
     const job = await store.get(req.params.id)
-    if (!job || job.status !== 'completed' || !job.captionsPath) {
+    if (!job || job.status !== 'completed' || job.kind === 'analysis' || !job.captionsPath) {
       return res.status(404).json({ error: 'Captions are not ready' })
     }
     const filePath = safeArtifactPath(artifactDir, job.captionsPath)
@@ -125,7 +180,10 @@ export function createApp({
 
   app.post('/api/worker/jobs/:id', asyncRoute(async (req, res) => {
     if (!workerAuthorized(req)) return res.status(401).json({ error: 'Unauthorized worker' })
-    const allowed = ['status', 'stage', 'progress', 'error', 'outputPath', 'outputUrl', 'captionsPath', 'size', 'mimeType']
+    const allowed = [
+      'status', 'stage', 'progress', 'error', 'outputPath', 'outputUrl', 'captionsPath',
+      'size', 'mimeType', 'analysis', 'meta', 'plan',
+    ]
     const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([key]) => allowed.includes(key)))
     if (patch.progress !== undefined) patch.progress = Math.max(0, Math.min(100, Number(patch.progress) || 0))
     const updated = await store.update(req.params.id, patch)

@@ -11,7 +11,7 @@ import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
 import {
-  API_BASE_URL, cancelHybridJob, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForHybridJob,
+  API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForAnalysis, waitForHybridJob,
 } from './lib/api'
 import { defaultNarrationScript, NARRATION_VOICES, type NarrationVoiceId } from './lib/narration'
 
@@ -59,6 +59,9 @@ const STAGE_LABELS: Record<string, string> = {
   rendering_browser: 'Rendering the browser fallback',
   loading_voice: 'Loading the on-device narration voice',
   creating_music: 'Creating the music bed',
+  reading_page: 'Reading the public page',
+  analyzing_page: 'Extracting key points and source coverage',
+  analysis_complete: 'Analysis ready',
   completed: 'Video ready',
   failed: 'Render failed',
   canceled: 'Render canceled',
@@ -67,6 +70,8 @@ const STAGE_LABELS: Record<string, string> = {
 export default function App() {
   const [input, setInput] = useState('')
   const [meta, setMeta] = useState<LinkMeta | null>(null)
+  const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
+  const [analysisNotice, setAnalysisNotice] = useState<string | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [error, setError] = useState('')
   const [templateId, setTemplateId] = useState<TemplateId>('cinematic')
@@ -89,6 +94,8 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>(loadHistory)
   const inputRef = useRef<HTMLInputElement>(null)
   const generationController = useRef<AbortController | null>(null)
+  const analysisController = useRef<AbortController | null>(null)
+  const analysisJobRef = useRef<string | null>(null)
 
   const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
   const busy = phase === 'loading-meta' || phase === 'generating'
@@ -106,9 +113,18 @@ export default function App() {
     if (captionsUrl?.startsWith('blob:')) URL.revokeObjectURL(captionsUrl)
   }, [captionsUrl])
   useEffect(() => { inputRef.current?.focus() }, [])
-  useEffect(() => () => generationController.current?.abort(), [])
+  useEffect(() => () => {
+    generationController.current?.abort()
+    analysisController.current?.abort()
+    if (analysisJobRef.current) void cancelHybridJob(analysisJobRef.current).catch(() => {})
+  }, [])
 
   const analyze = useCallback(async (raw: string) => {
+    analysisController.current?.abort()
+    const controller = new AbortController()
+    analysisController.current = controller
+    analysisJobRef.current = null
+    let queuedAnalysisId: string | null = null
     const url = normalizeUrl(raw)
     if (!url) {
       setError('That doesn’t look like a valid URL. Try pasting a full link like https://example.com')
@@ -116,19 +132,57 @@ export default function App() {
       return
     }
     setError('')
+    setAnalysisNotice(null)
+    setAnalysisJobId(null)
     setPhase('loading-meta')
+    setProgress(0)
+    setStage('queued')
     setVideoUrl(null)
     setCaptionsUrl(null)
     try {
-      const m = await fetchMeta(url, API_BASE_URL)
+      let m: LinkMeta
+      if (hybridApiEnabled) {
+        try {
+          const queued = await createAnalysisJob(url, controller.signal)
+          queuedAnalysisId = queued.id
+          analysisJobRef.current = queued.id
+          setStage(queued.stage)
+          setProgress(queued.progress)
+          const result = await waitForAnalysis(queued.id, (update) => {
+            setStage(update.stage)
+            setProgress(update.progress)
+          }, controller.signal)
+          if (!result.meta) throw new Error('The analysis did not include link metadata')
+          m = { ...result.meta, url, analysis: result.analysis }
+          setAnalysisJobId(queued.id)
+          analysisJobRef.current = null
+        } catch (error) {
+          if (controller.signal.aborted || (error as Error)?.name === 'AbortError') throw error
+          if (queuedAnalysisId) {
+            await cancelHybridJob(queuedAnalysisId).catch(() => {})
+            queuedAnalysisId = null
+            analysisJobRef.current = null
+          }
+          setAnalysisNotice('Worker analysis is unavailable. Showing basic link metadata; you can still render in the browser.')
+          m = await fetchMeta(url, API_BASE_URL || (hybridApiEnabled ? 'same-origin' : ''))
+        }
+      } else {
+        m = await fetchMeta(url)
+      }
+      if (controller.signal.aborted || analysisController.current !== controller) return
       setMeta(m)
       setScript('')
       setScriptDirty(false)
       setAudioWarning(null)
       setPhase('ready')
-    } catch {
-      setError('Could not read that link. Check the URL and try again.')
+    } catch (error) {
+      if (queuedAnalysisId) await cancelHybridJob(queuedAnalysisId).catch(() => {})
+      if (controller.signal.aborted || (error as Error)?.name === 'AbortError' || analysisController.current !== controller) return
+      setError(error instanceof Error ? error.message : 'Could not read that link. Check the URL and try again.')
       setPhase('error')
+    } finally {
+      if (analysisController.current === controller) analysisController.current = null
+      if (queuedAnalysisId && analysisJobRef.current === queuedAnalysisId) analysisJobRef.current = null
     }
   }, [])
 
@@ -177,7 +231,7 @@ export default function App() {
       if (useHybrid) {
         const job = await createHybridJob({
           url: meta.url, template: templateId, aspect, durationSec: duration,
-          aiClips, narration, music,
+          aiClips, narration, music, analysisJobId, includeProfile: true,
         })
         hybridJobId = job.id
         setStage(job.stage)
@@ -309,6 +363,13 @@ export default function App() {
           </div>
 
           {error && <div className="error">{error}</div>}
+          {phase === 'loading-meta' && (
+            <div className="analysis-status" role="status">
+              <Loader2 size={15} className="spinner" />
+              {STAGE_LABELS[stage] || stage} · {Math.round(progress)}%
+            </div>
+          )}
+          {analysisNotice && <div className="warning">{analysisNotice}</div>}
         </header>
 
         <section className="studio" id="studio">
@@ -318,7 +379,7 @@ export default function App() {
             {!meta ? (
               <div className="empty-state">
                 <MousePointerClick size={40} />
-                <p>Paste a URL above and hit <b>Analyze</b>.<br />We’ll pull its title, description, thumbnail and a live screenshot.</p>
+                <p>Paste a public URL above and hit <b>Analyze</b>.<br />{hybridApiEnabled ? 'A worker will read the page, extract key points, and check public profile coverage.' : 'We’ll pull its title, description, thumbnail and a live screenshot.'}</p>
               </div>
             ) : (
               <>
@@ -336,6 +397,29 @@ export default function App() {
                 )}
                 <div className="preview-title">{meta.title}</div>
                 {meta.description && <div className="preview-desc">{meta.description}</div>}
+                {meta.analysis && (
+                  <div className="analysis-summary">
+                    <div className="analysis-summary-head">
+                      <strong>Content analysis</strong>
+                      <span>{meta.analysis.pagesRead || 1} {(meta.analysis.pagesRead || 1) === 1 ? 'page' : 'pages'} · {(meta.analysis.coverage || 'public-page').replace(/_/g, ' ')}</span>
+                    </div>
+                    {Array.isArray(meta.analysis.keyPoints) && meta.analysis.keyPoints.length > 0 && (
+                      <ul>
+                        {meta.analysis.keyPoints.filter((point) => typeof point === 'string').slice(0, 4).map((point) => <li key={point}>{point}</li>)}
+                      </ul>
+                    )}
+                    {meta.analysis.profile && (
+                      <div className="field-hint">
+                        Public {meta.analysis.profile.platform} profile · {meta.analysis.profile.posts.length} readable
+                        {' '}{meta.analysis.profile.posts.length === 1 ? 'post' : 'posts'}
+                        {meta.analysis.profile.postLimit > 0 ? ` (limit ${meta.analysis.profile.postLimit})` : ' · post reading disabled'}
+                      </div>
+                    )}
+                    {Array.isArray(meta.analysis.warnings) && meta.analysis.warnings.length > 0 && (
+                      <div className="field-hint">{meta.analysis.warnings.join(' ')}</div>
+                    )}
+                  </div>
+                )}
                 <div className="preview-url">{kindIcon(meta.kind)} {meta.url}</div>
                 <div className="preview-actions">
                   <a className="btn-ghost" href={meta.url} target="_blank" rel="noreferrer">
@@ -508,19 +592,19 @@ export default function App() {
         <section className="how" id="how">
           <div className="how-card">
             <div className="num">1</div>
-            <h4>Paste any URL</h4>
-            <p>Webpages, articles, YouTube videos, social posts, direct video files — the analyzer detects the type automatically.</p>
+            <h4>Paste a public URL</h4>
+            <p>Webpages, articles, videos, and public profile pages are detected automatically. Workers read only publicly accessible content.</p>
           </div>
           <div className="how-card">
             <div className="num">2</div>
-            <h4>Pick a style</h4>
-            <p>Choose a template, aspect ratio (landscape, vertical, square) and length. The video is storyboarded from the link’s real content.</p>
+            <h4>Review the analysis</h4>
+            <p>See extracted key points and source coverage when available, then choose a template, aspect ratio, length, voice, and Browser-mode narration.</p>
           </div>
           <div className="how-card">
             <div className="num">3</div>
-            <h4>Download the video</h4>
+            <h4>Render and download</h4>
             <p>{useHybrid
-              ? 'The API queues the job, the GPU worker generates visuals and narration, and HyperFrames/FFmpeg assemble the final MP4.'
+              ? 'The queued worker generates visuals and narration from the reviewed plan, then HyperFrames/FFmpeg assemble the final MP4.'
               : 'The browser renderer uses deterministic WebCodecs MP4 when available, with an explicitly labeled Canvas/MediaRecorder fallback. Narration, music, burned-in captions, and SRT downloads stay in the same preview-to-download flow.'}</p>
           </div>
         </section>

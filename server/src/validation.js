@@ -44,13 +44,19 @@ export function parseJobInput(body = {}) {
   if (!Number.isFinite(durationSec) || durationSec < 6 || durationSec > 60) {
     throw new ValidationError('Duration must be between 6 and 60 seconds')
   }
-  for (const key of ['aiClips', 'narration', 'music']) {
+  for (const key of ['aiClips', 'narration', 'music', 'includeProfile']) {
     if (body[key] !== undefined && typeof body[key] !== 'boolean') {
       throw new ValidationError(`${key} must be a boolean`)
     }
   }
+  const analysisJobId = body.analysisJobId
+  if (analysisJobId !== undefined && analysisJobId !== null
+    && (typeof analysisJobId !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(analysisJobId))) {
+    throw new ValidationError('Invalid analysis job reference')
+  }
   return {
     url,
+    analysisJobId: analysisJobId || null,
     options: {
       template,
       aspect,
@@ -58,6 +64,7 @@ export function parseJobInput(body = {}) {
       aiClips: body.aiClips ?? true,
       narration: body.narration ?? true,
       music: body.music ?? false,
+      includeProfile: body.includeProfile ?? true,
     },
   }
 }

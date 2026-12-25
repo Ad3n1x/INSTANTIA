@@ -66,10 +66,27 @@ export interface Scene {
 
 export function buildScenes(meta: LinkMeta): Scene[] {
   const scenes: Scene[] = []
+  const points = Array.isArray(meta.analysis?.keyPoints)
+    ? meta.analysis.keyPoints.filter((point) => typeof point === 'string').map((point) => point.trim()).filter(Boolean).slice(0, 4)
+    : []
+  const analysisImages = Array.isArray(meta.analysis?.images)
+    ? meta.analysis.images.filter((image) => typeof image === 'string' && Boolean(image))
+    : []
   scenes.push({ type: 'hook', title: meta.title, kicker: meta.kindLabel.toUpperCase() })
-  if (meta.image) scenes.push({ type: 'image', image: meta.image, title: meta.title })
-  if (meta.description) scenes.push({ type: 'text', body: meta.description })
-  if (meta.screenshot && meta.kind !== 'youtube') scenes.push({ type: 'screenshot', image: meta.screenshot })
+
+  if (points.length) {
+    points.forEach((point, index) => {
+      const image = (analysisImages.length ? analysisImages[index % analysisImages.length] : null) || meta.image || meta.screenshot || null
+      scenes.push({
+        type: image ? 'image' : 'text', image, title: point, body: point,
+      })
+    })
+  } else {
+    if (meta.image) scenes.push({ type: 'image', image: meta.image, title: meta.title })
+    const description = meta.description || meta.analysis?.description
+    if (description) scenes.push({ type: 'text', body: description })
+    if (meta.screenshot && meta.kind !== 'youtube') scenes.push({ type: 'screenshot', image: meta.screenshot })
+  }
   scenes.push({ type: 'outro', title: meta.hostname, body: meta.url })
   return scenes
 }

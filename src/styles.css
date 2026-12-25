@@ -121,6 +121,20 @@ nav {
 .chip:hover { color: var(--text); border-color: rgba(167,139,250,.5); }
 
 .error { color: #fca5a5; font-size: 14px; margin-top: 14px; text-align: center; }
+.analysis-status {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  color: var(--accent); font-size: 13px; margin-top: 14px;
+}
+.analysis-summary {
+  margin-top: 16px; padding: 14px; border: 1px solid var(--card-border);
+  border-radius: 14px; background: rgba(167,139,250,.06);
+}
+.analysis-summary-head { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.analysis-summary-head strong { font-size: 13px; }
+.analysis-summary-head span { color: var(--muted); font-size: 11px; text-transform: capitalize; }
+.analysis-summary ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
+.analysis-summary li + li { margin-top: 6px; }
+.analysis-summary .field-hint { margin-top: 10px; }
 
 /* studio grid */
 .studio { display: grid; grid-template-columns: 1.05fr .95fr; gap: 22px; margin-top: 40px; align-items: start; }

@@ -8,6 +8,25 @@ export type UrlKind =
   | 'webpage'
   | 'generic'
 
+export interface PageAnalysis {
+  sourceUrl: string
+  title: string
+  description: string
+  headings: string[]
+  keyPoints: string[]
+  images: string[]
+  pagesRead: number
+  coverage: string
+  warnings: string[]
+  profile?: {
+    platform: string
+    handle: string
+    posts: Array<{ url: string; title: string; description: string }>
+    postLimit: number
+  } | null
+  sources?: Array<{ url: string; title: string }>
+}
+
 export interface LinkMeta {
   url: string
   kind: UrlKind
@@ -19,6 +38,7 @@ export interface LinkMeta {
   hostname: string
   youtubeId: string | null
   favicon: string | null
+  analysis?: PageAnalysis | null
 }
 
 const VIDEO_EXT = /\.(mp4|webm|mov|mkv|avi)(\?.*)?$/i
@@ -116,12 +136,15 @@ export async function fetchMeta(url: string, apiBaseUrl = ''): Promise<LinkMeta>
 
   if (apiBaseUrl) {
     try {
-      const response = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/meta?url=${encodeURIComponent(url)}`, {
+      const apiRoot = apiBaseUrl === 'same-origin' || apiBaseUrl === '/' ? '' : apiBaseUrl.replace(/\/+$/, '')
+      const response = await fetch(`${apiRoot}/api/meta?url=${encodeURIComponent(url)}`, {
         signal: AbortSignal.timeout(10000),
       })
       if (response.ok) {
         const data = await response.json()
-        if (data && typeof data.title === 'string') return { ...base, ...data, url }
+        if (data && typeof data.title === 'string') {
+          return { ...base, ...data, url, analysis: data.analysis ?? base.analysis ?? null }
+        }
       }
     } catch {
       // The direct metadata request below remains available if the API is down.
