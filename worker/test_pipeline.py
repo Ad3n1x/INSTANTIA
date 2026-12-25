@@ -94,6 +94,30 @@ class PipelineTests(unittest.TestCase):
             self.assertIsNone(video_client.calls[0]['image_path'])
             self.assertEqual(video_client.calls[0]['frames'], 97)
 
+    def test_analysis_job_reads_page_and_completes_with_a_content_plan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(artifact_dir=Path(directory), mock_mode=True)
+            client = FakeClient()
+            pipeline = Pipeline(settings, client=client)
+            analysis = {
+                'sourceUrl': 'https://example.com/article',
+                'title': 'Article title', 'description': 'Article description',
+                'keyPoints': ['A extracted key point.'], 'images': [],
+                'pagesRead': 1, 'coverage': 'public-page', 'warnings': [],
+            }
+            job = {
+                'id': 'analysis-1', 'kind': 'analysis', 'url': 'https://example.com/article',
+                'options': {'includeProfile': False},
+                'meta': {'title': 'Fallback', 'hostname': 'example.com'},
+            }
+            with patch('pipeline.analyze_public_page', return_value=analysis) as reader:
+                result = pipeline.process(job)
+            self.assertEqual(result['keyPoints'], ['A extracted key point.'])
+            self.assertFalse(reader.call_args.kwargs['include_profile'])
+            self.assertEqual(client.updates[-1][1]['status'], 'completed')
+            self.assertEqual(client.updates[-1][1]['stage'], 'analysis_complete')
+            self.assertIn('A extracted key point.', client.updates[-1][1]['plan']['scenes'][1]['narration'])
+
 
 if __name__ == '__main__':
     unittest.main()

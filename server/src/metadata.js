@@ -38,6 +38,25 @@ function linkType(url, youtube) {
   return ['webpage', 'Webpage']
 }
 
+export function metadataFromAnalysis(url, analysis = {}) {
+  const parsed = new URL(url)
+  const youtube = youtubeId(url)
+  const [kind, kindLabel] = linkType(url, youtube)
+  const images = Array.isArray(analysis.images) ? analysis.images.filter(Boolean) : []
+  return {
+    url,
+    kind,
+    kindLabel,
+    title: analysis.title || fallbackTitle(url),
+    description: analysis.description || '',
+    image: images[0] || (youtube ? `https://img.youtube.com/vi/${youtube}/maxresdefault.jpg` : null),
+    screenshot: null,
+    hostname: parsed.hostname,
+    youtubeId: youtube,
+    favicon: null,
+  }
+}
+
 export async function fetchMeta(url) {
   const parsed = new URL(url)
   const youtube = youtubeId(url)

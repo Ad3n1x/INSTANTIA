@@ -1,14 +1,22 @@
-# Hybrid GPU worker
+# Legacy hybrid GPU worker
+
+> This worker is a local/legacy fallback, not the selected Vercel CPU path. The
+> production architecture is Vercel Functions + `renderer/daemon.js` + FFmpeg +
+> Vercel Queue/Blob; see the root README. Wan2.2 requires the Modal GPU recipe
+> below and is not run on a Vercel CPU Daemon.
 
 The worker is provider-agnostic. It polls the Node API over HTTP and can run in Docker, on a local GPU, or in the included Modal deployment.
 
 ## Pipeline
 
-1. Claim a job from the API.
-2. Download the source thumbnail/screenshot, or generate an image through an optional ComfyUI workflow.
-3. Generate AI clips with Wan2.2 A14B through Diffusers, or with a model-specific ComfyUI workflow.
-4. Synthesize narration with Piper and write SRT captions.
-5. Render an HTML/GSAP/CSS composition with HyperFrames when configured, then encode a final H.264/AAC MP4 with FFmpeg.
+1. Claim a job from the API. Analysis-only jobs read a bounded public page and finish with key points, images, sources, and coverage warnings.
+2. For render jobs without a completed `analysisJobId`, read and analyze the page before building the storyboard; blocked pages fall back to the existing metadata plan.
+3. Download the source thumbnail/screenshot, or generate an image through an optional ComfyUI workflow.
+4. Generate AI clips with Wan2.2 A14B through Diffusers, or with a model-specific ComfyUI workflow.
+5. Synthesize narration with Piper and write SRT captions.
+6. Render an HTML/GSAP/CSS composition with HyperFrames when configured, then encode a final H.264/AAC MP4 with FFmpeg.
+
+The public reader uses only HTTP(S), rejects credentials and private/loopback/link-local destinations, follows at most four redirects, and limits HTML to 2 MB. Supported social profile pages can include at most five visible public post links. JavaScript-only, private, paywalled, and blocked content is reported as unavailable rather than inferred. See `page_reader.py` and `plan.py` for the deterministic extraction and storyboard rules.
 
 Long scenes are split into Wan's approximately five-second A14B segments. When an input image is available, the last generated frame conditions the next segment. Text-only scenes use the Wan2.2 T2V pipeline. The final assembler trims and loops segments to the storyboard duration.
 

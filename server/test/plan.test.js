@@ -11,3 +11,23 @@ test('builds a complete storyboard with exact duration', () => {
   assert.equal(plan.scenes.reduce((sum, scene) => sum + scene.duration, 0), 18)
   assert.ok(plan.scenes.every((scene) => scene.prompt && scene.narration))
 })
+
+test('uses extracted key points when worker analysis is available', () => {
+  const plan = buildPlan(
+    { title: 'Example', description: 'Description', hostname: 'example.com', url: 'https://example.com', image: null },
+    { template: 'cinematic', aspect: '16:9', durationSec: 18 },
+    { keyPoints: ['First extracted point.', 'Second extracted point.'], images: [] },
+  )
+  assert.equal(plan.version, 2)
+  assert.equal(plan.scenes.reduce((sum, scene) => sum + scene.duration, 0), 18)
+  assert.ok(plan.scenes.some((scene) => scene.narration === 'First extracted point.'))
+  assert.ok(plan.scenes.every((scene) => scene.duration > 0))
+})
+
+test('retains the screenshot fallback when no thumbnail or analysis image exists', () => {
+  const plan = buildPlan(
+    { title: 'Example', hostname: 'example.com', url: 'https://example.com', image: null, screenshot: 'https://example.com/screen.jpg' },
+    { template: 'cinematic', aspect: '16:9', durationSec: 18 },
+  )
+  assert.equal(plan.scenes[0].image, 'https://example.com/screen.jpg')
+})

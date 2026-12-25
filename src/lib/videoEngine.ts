@@ -1,4 +1,15 @@
 import type { LinkMeta } from './urlTools'
+import { drawCaption } from './captions'
+import {
+  abortError,
+  createCaptionCues,
+  createSrt,
+  defaultNarrationScript,
+  prepareAudio,
+  type AudioProgress,
+  type PreparedAudio,
+  type NarrationVoiceId,
+} from './narration'
 
 export type TemplateId = 'cinematic' | 'minimal' | 'bold' | 'news'
 export type AspectId = '16:9' | '9:16' | '1:1'
@@ -55,10 +66,27 @@ export interface Scene {
 
 export function buildScenes(meta: LinkMeta): Scene[] {
   const scenes: Scene[] = []
+  const points = Array.isArray(meta.analysis?.keyPoints)
+    ? meta.analysis.keyPoints.filter((point) => typeof point === 'string').map((point) => point.trim()).filter(Boolean).slice(0, 4)
+    : []
+  const analysisImages = Array.isArray(meta.analysis?.images)
+    ? meta.analysis.images.filter((image) => typeof image === 'string' && Boolean(image))
+    : []
   scenes.push({ type: 'hook', title: meta.title, kicker: meta.kindLabel.toUpperCase() })
-  if (meta.image) scenes.push({ type: 'image', image: meta.image, title: meta.title })
-  if (meta.description) scenes.push({ type: 'text', body: meta.description })
-  if (meta.screenshot && meta.kind !== 'youtube') scenes.push({ type: 'screenshot', image: meta.screenshot })
+
+  if (points.length) {
+    points.forEach((point, index) => {
+      const image = (analysisImages.length ? analysisImages[index % analysisImages.length] : null) || meta.image || meta.screenshot || null
+      scenes.push({
+        type: image ? 'image' : 'text', image, title: point, body: point,
+      })
+    })
+  } else {
+    if (meta.image) scenes.push({ type: 'image', image: meta.image, title: meta.title })
+    const description = meta.description || meta.analysis?.description
+    if (description) scenes.push({ type: 'text', body: description })
+    if (meta.screenshot && meta.kind !== 'youtube') scenes.push({ type: 'screenshot', image: meta.screenshot })
+  }
   scenes.push({ type: 'outro', title: meta.hostname, body: meta.url })
   return scenes
 }
@@ -251,19 +279,265 @@ export interface GenerateOptions {
   template: Template
   aspect: AspectId
   durationSec: number
+  script?: string
+  narration?: boolean
+  music?: boolean
+  voice?: NarrationVoiceId
+  signal?: AbortSignal
   onProgress: (pct: number) => void
+  onAudioProgress?: AudioProgress
 }
 
-export async function generateVideo(opts: GenerateOptions): Promise<Blob> {
-  const { meta, template, aspect, durationSec, onProgress } = opts
+export interface GeneratedVideo {
+  blob: Blob
+  srt: string
+  format: 'mp4' | 'webm'
+  warning: string | null
+}
+
+interface RecordingCandidate {
+  mimeType: string
+  format: 'mp4' | 'webm'
+}
+
+function recordingCandidates(hasAudio: boolean): RecordingCandidate[] {
+  return hasAudio
+    ? [
+        { mimeType: 'video/mp4;codecs=avc1.4d001f,mp4a.40.2', format: 'mp4' },
+        { mimeType: 'video/mp4;codecs=avc1.4d001f,opus', format: 'mp4' },
+        { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', format: 'mp4' },
+        { mimeType: 'video/mp4;codecs=avc1.42E01E,opus', format: 'mp4' },
+        { mimeType: 'video/mp4;codecs=avc1.42001E,opus', format: 'mp4' },
+        { mimeType: 'video/webm;codecs=vp8,opus', format: 'webm' },
+        { mimeType: 'video/webm;codecs=vp9,opus', format: 'webm' },
+        { mimeType: 'video/mp4', format: 'mp4' },
+        { mimeType: 'video/webm', format: 'webm' },
+      ]
+    : [
+        { mimeType: 'video/mp4;codecs=avc1.4d001f', format: 'mp4' },
+        { mimeType: 'video/mp4;codecs=avc1.42E01E', format: 'mp4' },
+        { mimeType: 'video/webm;codecs=vp8', format: 'webm' },
+        { mimeType: 'video/webm;codecs=vp9', format: 'webm' },
+        { mimeType: 'video/webm', format: 'webm' },
+        { mimeType: 'video/mp4', format: 'mp4' },
+      ]
+}
+
+function audioBuffer(context: AudioContext, pcm: Float32Array, sampleRate: number): AudioBuffer {
+  const buffer = context.createBuffer(1, pcm.length, sampleRate)
+  buffer.getChannelData(0).set(pcm)
+  return buffer
+}
+
+type FrameDrawer = (timestamp: number, requestFrame?: () => void) => void
+
+interface FallbackRenderOptions {
+  canvas: HTMLCanvasElement
+  drawFrame: FrameDrawer
+  durationSec: number
+  audio: PreparedAudio | null
+  audioContext: AudioContext | null
+  signal?: AbortSignal
+  onProgress: (progress: number) => void
+}
+
+interface FallbackAttemptOptions extends FallbackRenderOptions {
+  candidate: RecordingCandidate | null
+}
+
+async function hasPlayableVideo(blob: Blob): Promise<boolean> {
+  const url = URL.createObjectURL(blob)
+  const video = document.createElement('video')
+  video.preload = 'metadata'
+  video.muted = true
+  video.style.display = 'none'
+  document.body.appendChild(video)
+  try {
+    const dimensions = await new Promise<{ width: number; height: number }>((resolve, reject) => {
+      const timeout = window.setTimeout(() => reject(new Error('Video metadata timeout')), 3000)
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timeout)
+        resolve({ width: video.videoWidth, height: video.videoHeight })
+      }
+      video.onerror = () => {
+        window.clearTimeout(timeout)
+        reject(new Error('Video metadata could not be read'))
+      }
+      video.src = url
+    })
+    return dimensions.width > 0 && dimensions.height > 0
+  } catch {
+    return false
+  } finally {
+    video.remove()
+    URL.revokeObjectURL(url)
+  }
+}
+
+/** One MediaRecorder attempt; the wrapper retries with another supported format. */
+async function recordFallbackAttempt({
+  canvas,
+  drawFrame,
+  durationSec,
+  audio,
+  audioContext,
+  signal,
+  onProgress,
+  candidate,
+}: FallbackAttemptOptions): Promise<{ blob: Blob; format: 'mp4' | 'webm' }> {
+  if (typeof MediaRecorder === 'undefined') throw new Error('Video recording is not supported in this browser')
+
+  let canvasStream: MediaStream | null = null
+  let stream: MediaStream | null = null
+  let rec: MediaRecorder | null = null
+  let done: Promise<Blob> | null = null
+  let stopRecorder: (() => void) | null = null
+  const sources: AudioBufferSourceNode[] = []
+  let started = false
+  let stopRequested = false
+
+  try {
+    let destination: MediaStreamAudioDestinationNode | null = null
+    if (audio && audioContext && (audio.music || audio.narration)) {
+      destination = audioContext.createMediaStreamDestination()
+      const master = audioContext.createGain()
+      master.gain.value = 0.9
+      master.connect(audioContext.destination)
+      master.connect(destination)
+
+      if (audio.music) {
+        const source = audioContext.createBufferSource()
+        source.buffer = audioBuffer(audioContext, audio.music, audio.sampleRate)
+        const gain = audioContext.createGain()
+        gain.gain.value = audio.narration ? 0.22 : 0.42
+        source.connect(gain)
+        gain.connect(master)
+        sources.push(source)
+      }
+      if (audio.narration) {
+        const source = audioContext.createBufferSource()
+        source.buffer = audioBuffer(audioContext, audio.narration, audio.sampleRate)
+        const gain = audioContext.createGain()
+        gain.gain.value = 1
+        source.connect(gain)
+        gain.connect(master)
+        sources.push(source)
+      }
+    }
+
+    canvasStream = (canvas as HTMLCanvasElement & { captureStream: (fps: number) => MediaStream }).captureStream(0)
+    const videoTrack = canvasStream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
+    if (!videoTrack) throw new Error('Canvas video capture is not supported in this browser')
+    const manualFrames = typeof videoTrack.requestFrame === 'function'
+    const requestFrame = () => { if (manualFrames) videoTrack.requestFrame() }
+    stream = new MediaStream([videoTrack])
+    const audioTrack = destination?.stream.getAudioTracks()[0]
+    if (audioTrack) stream.addTrack(audioTrack)
+
+    // Let the browser choose bitrates. Some Chromium builds emit an empty
+    // blob when both bitrate options are set on a canvas + Web Audio stream.
+    rec = new MediaRecorder(
+      stream,
+      candidate?.mimeType ? { mimeType: candidate.mimeType } : undefined,
+    )
+    const chunks: Blob[] = []
+    rec.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data) }
+    done = new Promise<Blob>((resolve, reject) => {
+      rec!.onstop = () => {
+        // A few Chromium versions dispatch the last dataavailable just after
+        // stop. Wait briefly so the final audio/video chunk is not omitted.
+        window.setTimeout(() => resolve(new Blob(chunks, {
+          type: rec!.mimeType || 'video/webm',
+        })), 100)
+      }
+      rec!.onerror = () => reject(new Error('Recording failed'))
+    })
+    done.catch(() => {})
+    stopRecorder = () => {
+      if (!rec || !started || stopRequested) return
+      stopRequested = true
+      if (rec.state !== 'inactive') rec.stop()
+    }
+
+    // Put a real frame on the canvas before starting the encoder.
+    drawFrame(0, requestFrame)
+    rec.start(200)
+    started = true
+    sources.forEach((source) => source.start())
+    const start = performance.now()
+    const totalMs = durationSec * 1000
+
+    await new Promise<void>((resolve, reject) => {
+      const tick = () => {
+        try {
+          if (signal?.aborted) {
+            reject(abortError())
+            return
+          }
+          const elapsed = performance.now() - start
+          drawFrame(elapsed / 1000, requestFrame)
+          onProgress(Math.min(100, (elapsed / totalMs) * 100))
+          if (elapsed < totalMs) requestAnimationFrame(tick)
+          else resolve()
+        } catch (error) {
+          reject(error)
+        }
+      }
+      requestAnimationFrame(tick)
+    })
+
+    if (signal?.aborted) throw abortError()
+    stopRecorder()
+    const blob = await done
+    if (!blob.size) throw new Error('The browser produced an empty recording. Try a different browser or the hybrid API.')
+    if (signal?.aborted) throw abortError()
+    if (!await hasPlayableVideo(blob)) {
+      throw new Error('The browser recording did not contain a playable video track')
+    }
+    return { blob, format: candidate?.format ?? (rec.mimeType.includes('mp4') ? 'mp4' : 'webm') }
+  } finally {
+    if (rec && started) {
+      stopRecorder?.()
+      // Always wait for the recorder to flush before closing its audio graph.
+      await done?.catch(() => {})
+    }
+    stream?.getTracks().forEach((track) => track.stop())
+    canvasStream?.getTracks().forEach((track) => track.stop())
+    sources.forEach((source) => { try { source.stop() } catch { /* already stopped */ } })
+  }
+}
+
+/** Compatibility path for browsers without WebCodecs or with an unavailable MP4 encoder. */
+async function recordFallback(options: FallbackRenderOptions): Promise<{ blob: Blob; format: 'mp4' | 'webm' }> {
+  if (typeof MediaRecorder === 'undefined') throw new Error('Video recording is not supported in this browser')
+  const hasAudio = Boolean(options.audio?.music || options.audio?.narration)
+  const candidates = recordingCandidates(hasAudio).filter((item) => MediaRecorder.isTypeSupported(item.mimeType))
+  const attempts: Array<RecordingCandidate | null> = candidates.length ? candidates : [null]
+  let lastError: unknown = null
+  for (const candidate of attempts) {
+    if (options.signal?.aborted) throw abortError()
+    try {
+      return await recordFallbackAttempt({ ...options, candidate })
+    } catch (error) {
+      if (options.signal?.aborted || (error as Error)?.name === 'AbortError') throw abortError()
+      lastError = error
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('The browser could not record a video')
+}
+
+export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVideo> {
+  const {
+    meta, template, aspect, durationSec, onProgress,
+    narration = true, music = true, voice = 'reuben', signal, onAudioProgress,
+  } = opts
   const { w: W, h: H } = ASPECTS[aspect]
   const scenes = buildScenes(meta)
   const sceneDur = durationSec / scenes.length
-
-  // preload images
-  const images = new Map<string, HTMLImageElement | null>()
-  const urls = [...new Set(scenes.map((s) => s.image).filter(Boolean) as string[])]
-  await Promise.all(urls.map(async (u) => images.set(u, await loadImage(u))))
+  const script = opts.script?.trim() || defaultNarrationScript(meta, durationSec)
+  const srt = createSrt(script, durationSec)
+  const captions = createCaptionCues(script, durationSec)
+  const wantsAudio = narration || music
 
   const canvas = document.createElement('canvas')
   canvas.width = W
@@ -271,40 +545,114 @@ export async function generateVideo(opts: GenerateOptions): Promise<Blob> {
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas not supported in this browser')
 
-  const stream = (canvas as HTMLCanvasElement & { captureStream: (fps: number) => MediaStream }).captureStream(30)
-  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-    ? 'video/webm;codecs=vp9'
-    : MediaRecorder.isTypeSupported('video/webm')
-      ? 'video/webm'
-      : ''
-  const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined)
-  const chunks: Blob[] = []
-  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+  let audioContext: AudioContext | null = null
+  try {
+    // Create and resume audio synchronously from the Generate click before model downloads.
+    const AudioContextClass = window.AudioContext
+      || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (wantsAudio && !AudioContextClass) throw new Error('Audio recording is not supported in this browser')
+    audioContext = wantsAudio && AudioContextClass ? new AudioContextClass() : null
+    if (audioContext?.state === 'suspended') await audioContext.resume()
 
-  const done = new Promise<Blob>((resolve, reject) => {
-    rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'video/webm' }))
-    rec.onerror = () => reject(new Error('Recording failed'))
-  })
+    const images = new Map<string, HTMLImageElement | null>()
+    const urls = [...new Set(scenes.map((scene) => scene.image).filter(Boolean) as string[])]
+    const imagesPromise = Promise.all(urls.map(async (url) => {
+      images.set(url, await loadImage(url))
+    }))
 
-  rec.start(200)
-  const start = performance.now()
-  const totalMs = durationSec * 1000
-
-  await new Promise<void>((resolve) => {
-    const tick = () => {
-      const elapsed = performance.now() - start
-      const idx = Math.min(scenes.length - 1, Math.floor(elapsed / 1000 / sceneDur))
-      const local = elapsed / 1000 - idx * sceneDur
-      drawScene(ctx, scenes[idx], template, W, H, local, sceneDur, images)
-      onProgress(Math.min(100, (elapsed / totalMs) * 100))
-      if (elapsed < totalMs) requestAnimationFrame(tick)
-      else resolve()
+    const prepared = wantsAudio
+      ? await prepareAudio({
+          script,
+          durationSec,
+          narration,
+          music,
+          voice,
+          signal,
+          onProgress: onAudioProgress,
+        })
+      : null
+    await imagesPromise
+    if (signal?.aborted) throw abortError()
+    if (wantsAudio && (!prepared || (!prepared.narration && !prepared.music))) {
+      throw new Error('No audio could be prepared. Enable narration or music, or use the hybrid API.')
     }
-    requestAnimationFrame(tick)
-  })
 
-  rec.stop()
-  stream.getTracks().forEach((t) => t.stop())
-  onProgress(100)
-  return done
+    const makeFrameDrawer = (
+      context: CanvasRenderingContext2D,
+      width: number,
+      height: number,
+    ): FrameDrawer => (timestamp, requestFrame) => {
+      const safeTimestamp = Math.max(0, Math.min(durationSec, timestamp))
+      const index = Math.min(scenes.length - 1, Math.floor(safeTimestamp / sceneDur))
+      const local = safeTimestamp - index * sceneDur
+      drawScene(context, scenes[index], template, width, height, local, sceneDur, images)
+      drawCaption(context, captions, safeTimestamp, width, height)
+      requestFrame?.()
+    }
+    const drawFrame = makeFrameDrawer(ctx, W, H)
+    const renderProgress = (progress: number) => onProgress(wantsAudio ? 60 + progress * 0.4 : progress)
+    let fallbackWarning: string | null = null
+
+    // WebCodecs gives deterministic frames and a real MP4 with an audio track.
+    if (typeof VideoEncoder !== 'undefined' && (!wantsAudio || typeof AudioEncoder !== 'undefined')) {
+      try {
+        const { renderMp4 } = await import('./mp4Engine')
+        const blob = await renderMp4({
+          canvas,
+          drawFrame,
+          durationSec,
+          audio: prepared,
+          audioContext,
+          signal,
+          onProgress: renderProgress,
+        })
+        if (!blob.size) throw new Error('The MP4 encoder returned an empty file')
+        onProgress(100)
+        return { blob, srt, format: 'mp4', warning: prepared?.warning ?? null }
+      } catch (error) {
+        if ((error as Error)?.name === 'AbortError' || signal?.aborted) throw abortError()
+        fallbackWarning = `MP4 encoding was unavailable (${error instanceof Error ? error.message : String(error)}); trying browser recording.`
+      }
+    }
+
+    // Some Chromium MediaRecorder builds emit audio-only MP4 above roughly
+    // 640×360. Keep the high-quality WebCodecs path at full size, but use a
+    // smaller aspect-correct canvas only for the compatibility recorder.
+    let recordingCanvas = canvas
+    let recordingDrawFrame = drawFrame
+    let recordingWarning: string | null = null
+    const maxRecordingPixels = 230400
+    if (W * H > maxRecordingPixels) {
+      const scale = Math.sqrt(maxRecordingPixels / (W * H))
+      const recordingW = Math.max(2, Math.round((W * scale) / 2) * 2)
+      const recordingH = Math.max(2, Math.round((H * scale) / 2) * 2)
+      const compatibilityCanvas = document.createElement('canvas')
+      compatibilityCanvas.width = recordingW
+      compatibilityCanvas.height = recordingH
+      const compatibilityCtx = compatibilityCanvas.getContext('2d')
+      if (!compatibilityCtx) throw new Error('Canvas not supported in this browser')
+      recordingCanvas = compatibilityCanvas
+      recordingDrawFrame = makeFrameDrawer(compatibilityCtx, recordingW, recordingH)
+      recordingWarning = `Browser recording uses a ${recordingW}×${recordingH} canvas for compatibility.`
+    }
+
+    const result = await recordFallback({
+      canvas: recordingCanvas,
+      drawFrame: recordingDrawFrame,
+      durationSec,
+      audio: prepared,
+      audioContext,
+      signal,
+      onProgress: renderProgress,
+    })
+    onProgress(100)
+    return {
+      blob: result.blob,
+      srt,
+      format: result.format,
+      warning: [fallbackWarning, recordingWarning, prepared?.warning].filter(Boolean).join(' ') || null,
+    }
+  } finally {
+    if (audioContext) await audioContext.close().catch(() => {})
+  }
 }

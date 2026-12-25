@@ -8,6 +8,7 @@ __pycache__/
 *.local
 *.tsbuildinfo
 .DS_Store
+.cache/
 .env
 .env.*
 !.env.example
