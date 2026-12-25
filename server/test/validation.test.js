@@ -19,6 +19,17 @@ test('validates hybrid job options', () => {
   assert.throws(() => parseJobInput({ url: 'https://example.com', includeProfile: 'yes' }), ValidationError)
 })
 
+test('4:5 jobs use server-controlled portrait dimensions', () => {
+  const input = parseJobInput({
+    url: 'https://example.com', aspect: '4:5', durationSec: 6,
+    scenes: [{ id: 'portrait', type: 'hook', title: 'Portrait', body: 'Portrait body', duration: 6, width: 1, height: 1 }],
+  })
+  assert.equal(input.options.aspect, '4:5')
+  assert.equal(input.scenes[0].width, 1080)
+  assert.equal(input.scenes[0].height, 1350)
+  assert.throws(() => parseJobInput({ url: 'https://example.com', aspect: '21:9' }), /Unknown aspect ratio/)
+})
+
 test('edited storyboards are bounded and have exact server-controlled timing', () => {
   const input = parseJobInput({
     url: 'https://example.com', durationSec: 6,

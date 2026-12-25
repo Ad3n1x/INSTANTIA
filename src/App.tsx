@@ -11,8 +11,12 @@ import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
 import {
-  API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForHybridJob,
+  API_BASE_URL, cancelExplorerJob, cancelHybridJob, createAnalysisJob, createExplorerJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForExplorerJob, waitForHybridJob,
 } from './lib/api'
+import { explorerLinkMeta, explorerSceneCount, explorerStoryboard, type ExplorerJob } from './lib/explorer'
+import ExplorerPanel from './components/ExplorerPanel'
+import QualityPanel from './components/QualityPanel'
+import { createCreativeVariations, inspectStoryboard, type CreativeVariation } from './lib/quality'
 import { defaultNarrationScript } from './lib/narration'
 import {
   STATIC_VOICE_OPTIONS,
@@ -97,6 +101,9 @@ export default function App() {
   const [meta, setMeta] = useState<LinkMeta | null>(null)
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null)
+  const [explorerJob, setExplorerJob] = useState<ExplorerJob | null>(null)
+  const [explorerError, setExplorerError] = useState('')
+  const [explorerBusy, setExplorerBusy] = useState(false)
   const [phase, setPhase] = useState<Phase>('idle')
   const [error, setError] = useState('')
   const [templateId, setTemplateId] = useState<TemplateId>('cinematic')
@@ -126,11 +133,13 @@ export default function App() {
   const generationController = useRef<AbortController | null>(null)
   const analysisController = useRef<AbortController | null>(null)
   const analysisJobRef = useRef<string | null>(null)
+  const explorerController = useRef<AbortController | null>(null)
+  const explorerJobRef = useRef<string | null>(null)
 
   const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
   const selectedVoiceOption = [...STATIC_VOICE_OPTIONS, ...elevenLabsVoices]
     .find((option) => option.id === voice)
-  const busy = phase === 'loading-meta' || phase === 'generating'
+  const busy = phase === 'loading-meta' || phase === 'generating' || explorerBusy
   const speechApiAvailable = hybridApiEnabled || vercelServerlessEnabled
   const useHybrid = hybridApiEnabled && !vercelServerlessEnabled && renderMode === 'hybrid'
   const visibleScript = meta && !scriptDirty ? defaultNarrationScript(meta, duration) : script
@@ -139,6 +148,17 @@ export default function App() {
   ))
   const storyboardTotal = storyboardDuration(storyboard)
   const timelineMismatch = storyboard.length > 0 && storyboardTotal !== duration
+  const qualityReport = inspectStoryboard(storyboard, { expectedDuration: duration, aspect })
+  const creativeVariations = createCreativeVariations(storyboard, templateId)
+
+  const stopExplorer = useCallback(() => {
+    explorerController.current?.abort()
+    explorerController.current = null
+    const id = explorerJobRef.current
+    explorerJobRef.current = null
+    if (id) void cancelExplorerJob(id).catch(() => {})
+    setExplorerBusy(false)
+  }, [])
 
   useEffect(() => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(history.slice(0, 24))) } catch { /* ignore */ }
@@ -172,10 +192,13 @@ export default function App() {
   useEffect(() => () => {
     generationController.current?.abort()
     analysisController.current?.abort()
+    explorerController.current?.abort()
     if (analysisJobRef.current) void cancelHybridJob(analysisJobRef.current).catch(() => {})
+    if (explorerJobRef.current) void cancelExplorerJob(explorerJobRef.current).catch(() => {})
   }, [])
 
   const analyze = useCallback(async (raw: string) => {
+    stopExplorer()
     analysisController.current?.abort()
     const controller = new AbortController()
     analysisController.current = controller
@@ -254,7 +277,79 @@ export default function App() {
       if (analysisController.current === controller) analysisController.current = null
       if (queuedAnalysisId && analysisJobRef.current === queuedAnalysisId) analysisJobRef.current = null
     }
-  }, [duration])
+  }, [duration, stopExplorer])
+
+  const startExplorer = useCallback(async (raw: string) => {
+    if (!vercelServerlessEnabled) {
+      setExplorerError('Website exploration requires the Vercel Queue and CPU Daemon. You can still use the browser Studio.')
+      return
+    }
+    const url = normalizeUrl(raw)
+    if (!url) {
+      setExplorerError('Enter a valid HTTP or HTTPS URL before exploring.')
+      return
+    }
+    stopExplorer()
+    const controller = new AbortController()
+    explorerController.current = controller
+    setExplorerBusy(true)
+    setExplorerError('')
+    setExplorerJob(null)
+    let jobId: string | null = null
+    try {
+      const created = await createExplorerJob({
+        url, aspect, maxPages: 3, maxDepth: 1, viewport: 'desktop', includeImages: true,
+      }, controller.signal)
+      jobId = created.id
+      explorerJobRef.current = jobId
+      setExplorerJob(created)
+      const result = await waitForExplorerJob(jobId, (update) => {
+        if (explorerController.current === controller) setExplorerJob(update)
+      }, controller.signal)
+      if (explorerController.current === controller) setExplorerJob(result)
+    } catch (caught) {
+      if (controller.signal.aborted || explorerController.current !== controller || (caught as Error)?.name === 'AbortError') return
+      setExplorerError(caught instanceof Error ? caught.message : 'Website exploration failed. Please try again.')
+      if (jobId) await cancelExplorerJob(jobId).catch(() => {})
+    } finally {
+      if (explorerController.current === controller) {
+        explorerController.current = null
+        setExplorerBusy(false)
+      }
+      if (explorerJobRef.current === jobId) explorerJobRef.current = null
+    }
+  }, [stopExplorer, aspect])
+
+  const applyExplorer = () => {
+    const report = explorerJob?.status === 'completed' ? explorerJob.report : null
+    if (!report || report.mode !== 'read-only') return
+    const nextMeta = explorerLinkMeta(report)
+    const sceneCount = explorerSceneCount(report)
+    if (!nextMeta || sceneCount === 0) {
+      setExplorerError('This exploration did not include a usable storyboard. Try a different public page.')
+      return
+    }
+    const nextDuration = Math.max(6, sceneCount, Math.min(60, duration))
+    const nextStoryboard = explorerStoryboard(report, nextDuration)
+    analysisController.current?.abort()
+    if (analysisJobRef.current) void cancelHybridJob(analysisJobRef.current).catch(() => {})
+    analysisJobRef.current = null
+    setInput(nextMeta.url)
+    setMeta(nextMeta)
+    setDuration(nextDuration)
+    setStoryboard(nextStoryboard)
+    setAnalysisJobId(null)
+    setAnalysisNotice(null)
+    setScript('')
+    setScriptDirty(false)
+    setAudioWarning(null)
+    setVideoUrl(null)
+    setCaptionsUrl(null)
+    setCompositor(null)
+    setError('')
+    setPhase('ready')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -292,8 +387,14 @@ export default function App() {
     )))
   }
 
+  const applyVariation = (variation: CreativeVariation) => {
+    setTemplateId(variation.templateId)
+    setStoryboard(variation.scenes)
+    setError('')
+  }
+
   const onGenerate = async () => {
-    if (!meta || phase === 'generating' || profileIncomplete || timelineMismatch) return
+    if (!meta || phase === 'generating' || profileIncomplete || timelineMismatch || qualityReport.blocking) return
     setError('')
     setPhase('generating')
     setProgress(0)
@@ -464,6 +565,17 @@ export default function App() {
           {analysisNotice && <div className="warning">{analysisNotice}</div>}
         </header>
 
+        <ExplorerPanel
+          url={input}
+          job={explorerJob}
+          busy={busy}
+          exploring={explorerBusy}
+          error={explorerError}
+          apiAvailable={vercelServerlessEnabled}
+          onExplore={() => { void startExplorer(input) }}
+          onApply={applyExplorer}
+        />
+
         <section className="studio" id="studio">
           {/* LEFT — preview */}
           <div className="panel">
@@ -568,7 +680,7 @@ export default function App() {
             </div>
 
             <div className="ctrl-label">Aspect ratio</div>
-            <div className="seg cols-3">
+            <div className="seg cols-4">
               {(Object.keys(ASPECTS) as AspectId[]).map((a) => (
                 <button
                   key={a}
@@ -714,7 +826,16 @@ export default function App() {
               </div>
             )}
 
-            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy || profileIncomplete || timelineMismatch || storyboard.length === 0}>
+            {meta && (
+              <QualityPanel
+                report={qualityReport}
+                variations={creativeVariations}
+                busy={busy}
+                onApply={applyVariation}
+              />
+            )}
+
+            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy || profileIncomplete || timelineMismatch || qualityReport.blocking || storyboard.length === 0}>
               {phase === 'generating'
                 ? <><Loader2 size={18} className="spinner" /> Rendering video…</>
                 : <><Play size={18} /> Generate video</>}

@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node daemon.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "fixture": "node quickCartFixture.js"
   },
   "dependencies": {
     "@sparticuz/chromium": "^158.0.1",

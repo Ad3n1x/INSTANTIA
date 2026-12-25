@@ -88,6 +88,13 @@ class PageReaderTests(unittest.TestCase):
         self.assertIn('First useful point.', [scene['narration'] for scene in plan['scenes']])
         self.assertTrue(all(scene['duration'] > 0 for scene in plan['scenes']))
 
+    def test_portrait_plan_uses_the_4_by_5_canvas(self):
+        plan = build_plan(
+            {'title': 'Example', 'hostname': 'example.com', 'url': 'https://example.com'},
+            {'template': 'cinematic', 'aspect': '4:5', 'durationSec': 6},
+        )
+        self.assertTrue(all(scene['width'] == 1080 and scene['height'] == 1350 for scene in plan['scenes']))
+
 
 if __name__ == '__main__':
     unittest.main()

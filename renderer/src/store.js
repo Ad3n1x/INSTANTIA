@@ -143,6 +143,58 @@ export class VercelJobStore {
     return { url, downloadUrl: url, size: stat.size }
   }
 
+  localExplorerPath(id, pageId) {
+    assertId(id)
+    assertId(pageId)
+    if (!this.localDir) throw new Error('Job storage is not configured')
+    return path.join(this.localDir, 'artifacts', 'explorer', id, `${pageId}.png`)
+  }
+
+  /** Persist one bounded viewport screenshot without putting image bytes in JSON. */
+  async saveExplorerScreenshot(id, pageId, filePath) {
+    assertId(id)
+    assertId(pageId)
+    const stat = await fs.stat(filePath)
+    if (!stat.isFile() || stat.size === 0) throw new Error('Explorer screenshot is empty')
+    const url = `/api/jobs/${id}/explorer/${pageId}`
+    if (this.localDir) {
+      const destination = this.localExplorerPath(id, pageId)
+      await fs.mkdir(path.dirname(destination), { recursive: true })
+      await fs.copyFile(filePath, destination)
+      return { url, path: destination, size: stat.size }
+    }
+    await this.blob.put(`explorer/${id}/${pageId}.png`, createReadStream(filePath), {
+      access: 'private', contentType: 'image/png', addRandomSuffix: false,
+      allowOverwrite: true, multipart: true, cacheControlMaxAge: 86400, ...this.authOptions,
+    })
+    return { url, size: stat.size }
+  }
+
+  /** Issue a scoped URL for one explorer screenshot. */
+  async signedExplorerUrl(id, pageId) {
+    assertId(id)
+    assertId(pageId)
+    if (this.localDir) throw new Error('Signed URLs are only needed for Blob storage')
+    const pathname = `explorer/${id}/${pageId}.png`
+    const key = `explorer:${id}:${pageId}`
+    const now = Date.now()
+    const cached = signedUrlCache.get(key)
+    if (cached && cached.expiresAt > now + 60_000) return cached.url
+    const validUntil = now + SIGNED_URL_LIFETIME
+    const token = await this.signToken({
+      pathname, operations: ['get'], validUntil: now + 60 * 60 * 1000, ...this.authOptions,
+    })
+    const { presignedUrl } = await this.signUrl(token, {
+      operation: 'get', pathname, access: 'private', validUntil, useCache: false,
+    })
+    if (signedUrlCache.size > 100) {
+      for (const [cacheKey, value] of signedUrlCache) if (value.expiresAt <= now) signedUrlCache.delete(cacheKey)
+      if (signedUrlCache.size > 100) signedUrlCache.clear()
+    }
+    signedUrlCache.set(key, { url: presignedUrl, expiresAt: validUntil })
+    return presignedUrl
+  }
+
   /** Issue a short-lived URL for one private artifact, never for the whole store. */
   async signedUrl(id, kind = 'video') {
     assertId(id)

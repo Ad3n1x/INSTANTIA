@@ -272,7 +272,7 @@ function validateCursor(cursor, expectedUrl) {
     .map((value) => safeCanonical(value)).filter(Boolean).slice(0, MAX_PROFILE_POSTS + MAX_PROFILE_PAGES + 1)
   state.options = { ...DEFAULT_OPTIONS, ...(state.options && typeof state.options === 'object' ? state.options : {}) }
   if (!['cinematic', 'minimal', 'bold', 'news'].includes(state.options.template)
-    || !['16:9', '9:16', '1:1'].includes(state.options.aspect)
+    || !['16:9', '9:16', '1:1', '4:5'].includes(state.options.aspect)
     || !Number.isFinite(Number(state.options.durationSec))
     || Number(state.options.durationSec) < 6 || Number(state.options.durationSec) > 60
     || typeof state.options.includeProfile !== 'boolean') {

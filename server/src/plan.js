@@ -42,7 +42,7 @@ export function buildPlan(meta, options, analysis = null) {
     bold: 'high-energy graphic style, bold color, dynamic camera movement',
     news: 'professional broadcast style, calm camera movement, clear information hierarchy',
   }[options.template]
-  const aspect = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960] }[options.aspect]
+  const aspect = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960], '4:5': [1080, 1350] }[options.aspect]
   const points = analysisPoints(analysis)
 
   if (points.length) {

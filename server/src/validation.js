@@ -1,5 +1,5 @@
 export const TEMPLATE_IDS = ['cinematic', 'minimal', 'bold', 'news']
-export const ASPECT_IDS = ['16:9', '9:16', '1:1']
+export const ASPECT_IDS = ['16:9', '9:16', '1:1', '4:5']
 
 export class ValidationError extends Error {
   constructor(message) {
@@ -45,7 +45,7 @@ export function parseStoryboard(value, { aspect, durationSec }) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 12) {
     throw new ValidationError('A storyboard must contain between 1 and 12 scenes')
   }
-  const dimensions = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960] }[aspect]
+  const dimensions = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960], '4:5': [1080, 1350] }[aspect]
   const ids = new Set()
   const scenes = value.map((scene, index) => {
     if (!scene || typeof scene !== 'object' || Array.isArray(scene)) {

@@ -12,6 +12,14 @@ test('builds a complete storyboard with exact duration', () => {
   assert.ok(plan.scenes.every((scene) => scene.prompt && scene.narration))
 })
 
+test('4:5 plans use a 1080 by 1350 canvas', () => {
+  const plan = buildPlan(
+    { title: 'Example', hostname: 'example.com', url: 'https://example.com' },
+    { template: 'cinematic', aspect: '4:5', durationSec: 6 },
+  )
+  assert.ok(plan.scenes.every((scene) => scene.width === 1080 && scene.height === 1350))
+})
+
 test('uses extracted key points when worker analysis is available', () => {
   const plan = buildPlan(
     { title: 'Example', description: 'Description', hostname: 'example.com', url: 'https://example.com', image: null },

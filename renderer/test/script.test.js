@@ -15,6 +15,8 @@ test('server script, captions, and storyboard are bounded and deterministic', ()
   assert.match(createAss(script, 6, 1280, 720), /Dialogue:/)
   const plan = buildPlan(meta, { template: 'cinematic', aspect: '16:9', durationSec: 6 }, null)
   assert.equal(plan.scenes.reduce((sum, scene) => sum + scene.duration, 0), 6)
+  const portrait = buildPlan(meta, { template: 'cinematic', aspect: '4:5', durationSec: 6 }, null)
+  assert.ok(portrait.scenes.every((scene) => scene.width === 1080 && scene.height === 1350))
 })
 
 test('server audio mixing produces a valid PCM WAV with non-silent music', () => {

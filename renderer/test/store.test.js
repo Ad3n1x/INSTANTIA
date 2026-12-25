@@ -80,6 +80,31 @@ test('request OIDC credentials reach every Blob operation', async (t) => {
   }
 })
 
+test('explorer screenshots use private scoped paths and signed URLs', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'url2video-explorer-store-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true }))
+  const artifact = path.join(directory, 'page.png')
+  await fs.writeFile(artifact, Buffer.from('png-test-bytes'))
+  const writes = []
+  const store = new VercelJobStore({
+    localDir: null,
+    blob: {
+      put: async (pathname, stream, options) => {
+        for await (const _chunk of stream) { /* consume the upload stream */ }
+        writes.push({ pathname, options })
+      },
+    },
+    signToken: async (options) => ({ ...options, token: 'delegation' }),
+    signUrl: async (_token, options) => ({ presignedUrl: `https://signed.invalid/${options.pathname}` }),
+  })
+  const saved = await store.saveExplorerScreenshot('explorer-store-test', 'page-1', artifact)
+  assert.equal(saved.url, '/api/jobs/explorer-store-test/explorer/page-1')
+  assert.equal(writes[0].pathname, 'explorer/explorer-store-test/page-1.png')
+  assert.equal(writes[0].options.access, 'private')
+  const signed = await store.signedExplorerUrl('explorer-store-test', 'page-1')
+  assert.match(signed, /explorer\/explorer-store-test\/page-1\.png/)
+})
+
 test('private artifacts use scoped signed URLs and reuse them until expiry', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'url2video-store-test-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))

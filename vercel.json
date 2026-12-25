@@ -7,6 +7,9 @@
     "api/analyze.js": {
       "maxDuration": 60
     },
+    "api/explore.js": {
+      "maxDuration": 60
+    },
     "api/health.js": {
       "maxDuration": 30
     },
@@ -30,6 +33,9 @@
     },
     "api/jobs/[id]/download.js": {
       "maxDuration": 60
+    },
+    "api/jobs/[id]/explorer/[page].js": {
+      "maxDuration": 30
     },
     "api/meta.js": {
       "maxDuration": 30

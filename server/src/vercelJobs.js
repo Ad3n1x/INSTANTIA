@@ -5,13 +5,25 @@ import { metadataFromAnalysis } from './metadata.js'
 import { analyzeVercel } from './vercelAnalysis.js'
 import { parseCpuRenderInput, sanitizeAnalysis } from './cpuValidation.js'
 import { ValidationError } from './validation.js'
+import { isReadOnlyExplorerJob, publicExplorerInput, publicExplorerReport } from './explorerResponse.js'
 
 export const RENDER_QUEUE_TOPIC = process.env.RENDER_QUEUE_TOPIC || 'url2video-render'
 export const RENDER_QUEUE_GROUP = process.env.RENDER_QUEUE_GROUP || 'cpu-renderer'
 
 export function publicJob(job) {
   if (!job) return null
-  const { outputPath, captionsPath, plan, ...safe } = job
+  const { outputPath, captionsPath, plan, authorizedOrigins, ...safe } = job
+  // Explorer responses are allowlisted separately. Authenticated reports and
+  // their input are never public, even when a read-only crawl also succeeded.
+  if (job.kind === 'explore') {
+    const { input, report, ...explorerSafe } = safe
+    const readOnly = isReadOnlyExplorerJob(job)
+    return {
+      ...explorerSafe,
+      input: readOnly ? publicExplorerInput(input) : null,
+      report: readOnly ? publicExplorerReport(report) : null,
+    }
+  }
   return {
     ...safe,
     downloadUrl: job.status === 'completed' && job.kind !== 'analysis'
