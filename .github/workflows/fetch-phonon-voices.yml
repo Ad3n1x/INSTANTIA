@@ -21,15 +21,18 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Create voice release
+      - name: Create voice release through the API
         run: |
           set -euo pipefail
-          if ! gh release view phonon-voices-v1 >/dev/null 2>&1; then
-            gh release create phonon-voices-v1 \
-              --title "Natural Phonon voices" \
-              --notes "Pinned Apache-2.0 Phonon 31M English model and natural voice embeddings for URL2VIDEO."
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth=(-H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json")
+          if ! curl --fail --silent --show-error "${auth[@]}" "${api}/releases/tags/phonon-voices-v1" --output "${RUNNER_TEMP}/phonon-release.json"; then
+            curl --fail --silent --show-error "${auth[@]}" \
+              -H 'Content-Type: application/json' \
+              --data '{"tag_name":"phonon-voices-v1","name":"Natural Phonon voices","body":"Pinned Apache-2.0 Phonon 31M English model and natural voice embeddings for URL2VIDEO."}' \
+              "${api}/releases" --output "${RUNNER_TEMP}/phonon-release.json"
           fi
-          gh release view phonon-voices-v1 --json tagName,url
+          node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(r.html_url)' "${RUNNER_TEMP}/phonon-release.json"
 
       - name: Download and verify model and voice assets
         run: |
@@ -58,8 +61,18 @@ jobs:
           download voice-maeve.safetensors 56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844
           download LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
-      - name: Upload voice assets
+      - name: Upload voice assets through the API
         run: |
           set -euo pipefail
-          gh release upload phonon-voices-v1 "${RUNNER_TEMP}/phonon-voices"/* --clobber
-          gh release view phonon-voices-v1 --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
+          release="${RUNNER_TEMP}/phonon-release.json"
+          upload_url="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.upload_url.split("{")[0])' "${release}")"
+          for file in "${RUNNER_TEMP}/phonon-voices"/*; do
+            name="$(basename "${file}")"
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary "@${file}" \
+              "${upload_url}?name=${name}" --output /dev/null
+            echo "Uploaded ${name}"
+          done
