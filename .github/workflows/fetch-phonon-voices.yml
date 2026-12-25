@@ -1,0 +1,56 @@
+name: Publish natural Phonon voices
+
+on:
+  push:
+    paths:
+      - .github/workflows/fetch-phonon-voices.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-natural-phonon-voices
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Download and publish pinned neural voices
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download model and voice assets
+        run: |
+          set -euo pipefail
+          tag="phonon-voices-v1"
+          model_revision="92741c5b07d085ff840e26fea8ce43110b87852f"
+          voices_revision="6eb682034a8b7ddf8b0cc14664975b93f1bcb403"
+          model_base="https://huggingface.co/gradium/phonon-31m-en/resolve/${model_revision}"
+          voices_base="https://huggingface.co/gradium/phonon-voices/resolve/${voices_revision}/voices"
+          directory="${RUNNER_TEMP}/phonon-voices"
+          mkdir -p "${directory}"
+
+          download() {
+            curl --fail --location --retry 5 --retry-delay 2 --output "$2" "$1"
+            test "$(stat -c '%s' "$2")" -gt 1000
+          }
+
+          download "${model_base}/config.json" "${directory}/phonon-config.json"
+          download "${model_base}/tokenizer.json" "${directory}/phonon-tokenizer.json"
+          download "${model_base}/tokenizer.model" "${directory}/phonon-tokenizer.model"
+          download "${model_base}/model.q8.gguf" "${directory}/phonon-model.q8.gguf"
+          download "${model_base}/default-voice.safetensors" "${directory}/phonon-reuben.safetensors"
+          download "${voices_base}/LMDIYE0Oa377Qh6Z.safetensors" "${directory}/phonon-easton.safetensors"
+          download "${voices_base}/6MFfc37kq0sBjBjy.safetensors" "${directory}/phonon-sterling.safetensors"
+          download "${voices_base}/NbpkqMVS3CJeq2j8.safetensors" "${directory}/phonon-zoey.safetensors"
+          download "${voices_base}/6PWnV0Nq4wu7RVBT.safetensors" "${directory}/phonon-maeve.safetensors"
+
+          if ! gh release view "${tag}" >/dev/null 2>&1; then
+            gh release create "${tag}" \
+              --title "Natural Phonon voices" \
+              --notes "Pinned Phonon 31M English model and natural voice embeddings for URL2VIDEO."
+          fi
+          gh release upload "${tag}" "${directory}"/* --clobber
+          gh release view "${tag}" --json assets --jq '.assets[] | [.name, .size] | @tsv'
