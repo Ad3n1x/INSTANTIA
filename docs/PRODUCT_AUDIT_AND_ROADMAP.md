@@ -53,7 +53,7 @@ This document separates repository evidence from the target product vision. It i
 ## Incremental plan
 
 1. CI foundation: build and run existing Node/API/renderer and Python worker suites on pull requests.
-2. Explorer core: isolated Chromium, bounded same-site page discovery, visible navigation, screenshots, console/page errors, and a structured map. Start with public pages and safe GET navigation; do not submit forms or attempt login in this increment.
+2. Explorer core: isolated Chromium, bounded same-origin page discovery, visible navigation, screenshots, page errors, and a structured map. The first implementation is in `renderer/src/websiteExplorer.js`; it explores public pages, records visible controls/forms without activating them, and permits only GET/HEAD browser requests. It is not yet wired to a user-facing job/API.
 3. Safe interactions: click non-destructive visible controls, open menus/tabs, record state changes, block form submission and destructive actions, and enforce domain/page/time/resource budgets.
 4. Explorer job lifecycle: queue, progress, cancellation, expiry, report storage and private artifact delivery using existing job/Daemon patterns.
 5. Intelligence and storyboard: source-linked facts and journeys become editable scene candidates and narration; unsupported claims are rejected.
