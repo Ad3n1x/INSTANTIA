@@ -67,22 +67,6 @@ jobs:
           download voice-maeve.safetensors 56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844
           download LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
-      - name: Upload voice assets through the API
-        run: |
-          set -euo pipefail
-          release="${RUNNER_TEMP}/phonon-release.json"
-          upload_url="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.upload_url.split("{")[0])' "${release}")"
-          for file in "${RUNNER_TEMP}/phonon-voices"/*; do
-            name="$(basename "${file}")"
-            curl --fail --silent --show-error \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              -H 'Accept: application/vnd.github+json' \
-              -H 'Content-Type: application/octet-stream' \
-              --data-binary "@${file}" \
-              "${upload_url}?name=${name}" --output /dev/null
-            echo "Uploaded ${name}"
-          done
-
       - name: Store assets for same-origin browser loading
         run: |
           set -euo pipefail
@@ -97,3 +81,32 @@ jobs:
           else
             echo "Phonon assets are already up to date"
           fi
+
+      - name: Upload voice assets through the API
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          release="${RUNNER_TEMP}/phonon-release.json"
+          upload_url="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(r.upload_url.split("{")[0])' "${release}")"
+          for file in "${RUNNER_TEMP}/phonon-voices"/*; do
+            name="$(basename "${file}")"
+            asset="$(node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const a=(r.assets||[]).find((item)=>item.name===process.argv[2]); if(a) console.log(`${a.id} ${a.size}`)' "${release}" "${name}")"
+            if test -n "${asset}"; then
+              read -r asset_id asset_size <<< "${asset}"
+              if test "${asset_size}" = "$(stat -c '%s' "${file}")"; then
+                echo "Already uploaded ${name}"
+                continue
+              fi
+              curl --fail --silent --show-error -X DELETE \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H 'Accept: application/vnd.github+json' \
+                "${api}/releases/assets/${asset_id}" --output /dev/null
+            fi
+            curl --fail --silent --show-error \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H 'Accept: application/vnd.github+json' \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary "@${file}" \
+              "${upload_url}?name=${name}" --output /dev/null
+            echo "Uploaded ${name}"
+          done
