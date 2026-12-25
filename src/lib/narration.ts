@@ -183,10 +183,9 @@ function errorMessage(error: unknown): string {
 type PhononInstance = import('phonon-tts').PhononTTS
 let phononPromise: Promise<PhononInstance> | null = null
 
-// Apache-2.0 Phonon 31M English assets published by the verified workflow in
-// .github/workflows/fetch-phonon-voices.yml. Every source file is SHA-256 checked
-// before it is uploaded to this release.
-const PHONON_ASSET_BASE = 'https://github.com/Ad3n1x/INSTANTIA/releases/download/phonon-voices-v1'
+// Apache-2.0 Phonon 31M English assets verified by the publishing workflow and
+// served from the app itself, avoiding cross-origin model downloads.
+const PHONON_ASSET_BASE = '/phonon'
 const phononAsset = (file: string) => `${PHONON_ASSET_BASE}/${file}`
 
 function phononModel(): import('phonon-tts').ModelSpec {
@@ -202,7 +201,7 @@ function phononModel(): import('phonon-tts').ModelSpec {
   }
 }
 
-async function getPhonon(onProgress?: AudioProgress): Promise<PhononInstance> {
+async function getPhonon(voice: NarrationVoiceId, onProgress?: AudioProgress): Promise<PhononInstance> {
   if (!phononPromise) {
     phononPromise = import('phonon-tts')
       .then(({ PhononTTS }) => PhononTTS.load({
@@ -211,7 +210,7 @@ async function getPhonon(onProgress?: AudioProgress): Promise<PhononInstance> {
         device: 'cpu',
         threads: 1,
         model: phononModel(),
-        voices: NARRATION_VOICES.map((voice) => voice.id),
+        voices: [voice],
         onProgress: ({ loaded, total }) => {
           if (total && total > 0) {
             onProgress?.('loading_voice', Math.min(95, (loaded / total) * 100))
@@ -292,7 +291,7 @@ export async function prepareAudio({
   if (narration && cleanText(script)) {
     try {
       onProgress?.('loading_voice', 0)
-      const tts = await getPhonon(onProgress)
+      const tts = await getPhonon(voice, onProgress)
       if (signal?.aborted) throw abortError()
       onProgress?.('synthesizing_narration', 5)
       const pcm = await tts.synth(cleanText(script), { signal, voice })
