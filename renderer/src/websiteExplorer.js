@@ -178,7 +178,7 @@ export async function explorePublicWebsite(inputUrl, {
         }, { maxTextChars: 8_000, maxLinks: 40 })
 
         const screenshotPath = path.join(directory, screenshotName(pages.length))
-        await page.screenshot({ path: screenshotPath, type: 'png', fullPage: true, animations: 'disabled' })
+        await page.screenshot({ path: screenshotPath, type: 'png', fullPage: false, animations: 'disabled' })
         const currentUrl = page.url()
         pages.push({
           index: pages.length, depth: next.depth, url: currentUrl,
