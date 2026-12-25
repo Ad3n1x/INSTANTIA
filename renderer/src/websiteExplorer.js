@@ -104,7 +104,10 @@ export async function explorePublicWebsite(inputUrl, {
         await route.abort('blockedbyclient')
       }
     })
-    context.on('page', (popup) => { popup.close().catch(() => {}) })
+    context.on('page', async (popup) => {
+      // A context-created exploration page has no opener; close only popups.
+      try { if (await popup.opener()) await popup.close() } catch { /* Ignore popup cleanup errors. */ }
+    })
 
     while (queue.length && pages.length < limits.maxPages) {
       checkAborted(signal)
