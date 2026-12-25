@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    // Keep Phonon's worker URL intact in development; prebundling rewrites it
+    // to a nonexistent generic worker in Vite's dependency cache.
+    exclude: ['phonon-tts'],
+  },
   worker: {
     format: 'es',
   },
