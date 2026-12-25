@@ -1,0 +1,148 @@
+export type UrlKind =
+  | 'youtube'
+  | 'tiktok'
+  | 'instagram'
+  | 'twitter'
+  | 'video-file'
+  | 'article'
+  | 'webpage'
+  | 'generic'
+
+export interface LinkMeta {
+  url: string
+  kind: UrlKind
+  kindLabel: string
+  title: string
+  description: string
+  image: string | null
+  screenshot: string | null
+  hostname: string
+  youtubeId: string | null
+  favicon: string | null
+}
+
+const VIDEO_EXT = /\.(mp4|webm|mov|mkv|avi)(\?.*)?$/i
+const ARTICLE_HINTS = [
+  'blog', 'article', 'news', 'post', 'story', 'medium.com', 'dev.to',
+  'hashnode', 'substack', 'wikipedia', 'arxiv', 'docs', 'guide',
+]
+
+export function normalizeUrl(raw: string): string | null {
+  let s = raw.trim()
+  if (!s) return null
+  if (!/^https?:\/\//i.test(s)) s = 'https://' + s
+  try {
+    const u = new URL(s)
+    if (!u.hostname.includes('.')) return null
+    return u.toString()
+  } catch {
+    return null
+  }
+}
+
+export function getYouTubeId(url: string): string | null {
+  try {
+    const u = new URL(url)
+    const host = u.hostname.replace(/^www\./, '')
+    if (host === 'youtu.be') return u.pathname.slice(1).split('/')[0] || null
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v')
+      if (v) return v
+      const m = u.pathname.match(/\/(shorts|embed|live)\/([^/?#]+)/)
+      if (m) return m[2]
+    }
+  } catch { /* ignore */ }
+  return null
+}
+
+export function detectKind(url: string): { kind: UrlKind; label: string } {
+  const yt = getYouTubeId(url)
+  if (yt) return { kind: 'youtube', label: 'YouTube Video' }
+  let host = ''
+  let path = ''
+  try {
+    const u = new URL(url)
+    host = u.hostname.replace(/^www\./, '')
+    path = u.pathname.toLowerCase()
+  } catch { /* ignore */ }
+
+  if (host.includes('tiktok.com')) return { kind: 'tiktok', label: 'TikTok' }
+  if (host.includes('instagram.com')) return { kind: 'instagram', label: 'Instagram' }
+  if (host.includes('twitter.com') || host.includes('x.com')) return { kind: 'twitter', label: 'X / Twitter' }
+  if (VIDEO_EXT.test(url)) return { kind: 'video-file', label: 'Video File' }
+  if (ARTICLE_HINTS.some((h) => host.includes(h) || path.includes(h))) {
+    return { kind: 'article', label: 'Article' }
+  }
+  if (host) return { kind: 'webpage', label: 'Webpage' }
+  return { kind: 'generic', label: 'Link' }
+}
+
+function fallbackTitle(url: string): string {
+  try {
+    const u = new URL(url)
+    const seg = u.pathname.split('/').filter(Boolean).pop()
+    if (seg) {
+      const clean = decodeURIComponent(seg).replace(/[-_]+/g, ' ').replace(/\.\w+$/, '')
+      if (clean.length > 2) return clean.charAt(0).toUpperCase() + clean.slice(1)
+    }
+    return u.hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+/**
+ * Fetch rich metadata for any URL via Microlink (free, no key).
+ * Falls back gracefully when the network or API is unavailable.
+ */
+export async function fetchMeta(url: string): Promise<LinkMeta> {
+  const { kind, label } = detectKind(url)
+  const ytId = getYouTubeId(url)
+  let hostname = ''
+  try { hostname = new URL(url).hostname } catch { hostname = url }
+
+  const base: LinkMeta = {
+    url,
+    kind,
+    kindLabel: label,
+    title: fallbackTitle(url),
+    description: '',
+    image: ytId ? `https://img.youtube.com/vi/${ytId}/maxresdefault.jpg` : null,
+    screenshot: null,
+    hostname,
+    youtubeId: ytId,
+    favicon: null,
+  }
+
+  try {
+    const api = `https://api.microlink.io?url=${encodeURIComponent(url)}&screenshot=true&meta=true&embed=screenshot.url`
+    // Metadata call (JSON)
+    const metaRes = await fetch(`https://api.microlink.io?url=${encodeURIComponent(url)}&meta=true`)
+    if (metaRes.ok) {
+      const json = await metaRes.json()
+      const d = json?.data
+      if (d) {
+        if (d.title) base.title = d.title
+        if (d.description) base.description = d.description
+        if (d.image?.url) base.image = d.image.url
+        if (d.logo?.url) base.favicon = d.logo.url
+        if (d.publisher) base.hostname = d.publisher
+      }
+    }
+    // Screenshot URL (embed mode returns the image directly)
+    base.screenshot = api
+  } catch {
+    // Offline / blocked — base fallback is still enough to make a video
+  }
+
+  return base
+}
+
+export function youtubeEmbed(url: string): string | null {
+  const id = getYouTubeId(url)
+  return id ? `https://www.youtube.com/embed/${id}` : null
+}
+
+export function isValidUrl(s: string): boolean {
+  return normalizeUrl(s) !== null
+}

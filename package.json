@@ -1,13 +1,26 @@
 {
-  "name": "instantia",
+  "name": "url2video",
   "private": true,
-  "version": "0.1.0",
-  "workspaces": ["apps/web", "apps/api"],
+  "version": "1.0.0",
+  "type": "module",
   "scripts": {
-    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w @instantia/api\" \"npm run dev -w @instantia/web\"",
-    "build": "npm run build -w @instantia/web",
-    "test": "npm run test -w @instantia/api"
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
   },
-  "devDependencies": {"concurrently": "^9.1.2"},
-  "engines": {"node": ">=20"}
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
 }
