@@ -122,6 +122,7 @@ export async function fetchPublicBuffer(value, baseUrl, {
   request = requestPinned,
   headers,
   allowedContentTypes = null,
+  allowRedirect = null,
   label = 'resource',
 } = {}) {
   let current
@@ -136,6 +137,7 @@ export async function fetchPublicBuffer(value, baseUrl, {
       response.resume()
       if (!location) throw new Error(`${label} redirect did not include a location`)
       current = new URL(location, current).toString()
+      if (allowRedirect && !allowRedirect(current)) throw new Error(`${label} redirect is outside the allowed origin policy`)
       continue
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {

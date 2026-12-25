@@ -1,3 +1,4 @@
+import { buildWebsiteIntelligence } from './websiteIntelligence.js'
 const clamp = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 function sceneDurations(total, weights) {
@@ -101,4 +102,11 @@ export function buildPlan(meta, options, analysis = null) {
     },
   ].map((scene) => ({ ...scene, width: aspect[0], height: aspect[1] }))
   return { scenes, language: 'en', version: 1 }
+}
+
+/** Build the existing editable storyboard from observed website evidence. */
+export function buildPlanFromWebsiteExploration(meta, options, exploration) {
+  const intelligence = buildWebsiteIntelligence(exploration)
+  const plan = buildPlan(meta, options, intelligence.videoAnalysis)
+  return { ...plan, intelligence }
 }
