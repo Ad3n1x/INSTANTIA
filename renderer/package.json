@@ -12,6 +12,7 @@
     "@vercel/blob": "^3.0.1",
     "@vercel/queue": "^0.12.1",
     "ipaddr.js": "^2.2.0",
+    "kokoro-js": "^1.2.1",
     "phonon-tts": "^0.10.2",
     "playwright-core": "^1.66.1",
     "sharp": "^0.35.6"
@@ -23,6 +24,7 @@
     "esbuild": "^0.25.12"
   },
   "overrides": {
+    "@huggingface/transformers": "4.3.2",
     "minimatch": "11.0.23"
   }
 }

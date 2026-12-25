@@ -1,5 +1,13 @@
 import type { LinkMeta } from './urlTools'
-import { synthesizeCompatibilitySpeech } from './espeak'
+import { decodeWav, resample, synthesizeCompatibilitySpeech } from './espeak'
+import { fetchRemoteSpeech } from './voiceApi'
+import {
+  isPhononVoiceId,
+  isRemoteVoiceId,
+  PHONON_VOICES,
+  type NarrationVoiceId as VoiceId,
+  type PhononVoiceId,
+} from './voices'
 
 export type AudioStage = 'loading_voice' | 'synthesizing_narration' | 'creating_music'
 export type AudioProgress = (stage: AudioStage, progress: number) => void
@@ -11,15 +19,9 @@ export interface PreparedAudio {
   warning: string | null
 }
 
-export const NARRATION_VOICES = [
-  { id: 'reuben', name: 'Reuben', description: 'Confident British English' },
-  { id: 'easton', name: 'Easton', description: 'Crisp American English' },
-  { id: 'sterling', name: 'Sterling', description: 'Warm, energetic American English' },
-  { id: 'zoey', name: 'Zoey', description: 'Playful American English' },
-  { id: 'maeve', name: 'Maeve', description: 'Attentive British English' },
-] as const
-
-export type NarrationVoiceId = typeof NARRATION_VOICES[number]['id']
+// Keep the original export for callers that only need the on-device voices.
+export const NARRATION_VOICES = PHONON_VOICES
+export type NarrationVoiceId = VoiceId
 
 interface PrepareAudioOptions {
   script: string
@@ -217,7 +219,7 @@ function phononModel(): import('phonon-tts').ModelSpec {
     weights: { q8: phononAsset('model.q8.gguf') },
     tokenizer: phononAsset('tokenizer.json'),
     config: phononAsset('config.json'),
-    voices: Object.fromEntries(NARRATION_VOICES.map((voice) => [
+    voices: Object.fromEntries(PHONON_VOICES.map((voice) => [
       voice.id,
       phononAsset(`voice-${voice.id}.safetensors`),
     ])),
@@ -225,7 +227,7 @@ function phononModel(): import('phonon-tts').ModelSpec {
   }
 }
 
-async function getPhonon(voice: NarrationVoiceId, onProgress?: AudioProgress): Promise<PhononInstance> {
+async function getPhonon(voice: PhononVoiceId, onProgress?: AudioProgress): Promise<PhononInstance> {
   if (!phononPromise) {
     phononPromise = import('phonon-tts')
       .then(({ PhononTTS }) => PhononTTS.load({
@@ -268,6 +270,23 @@ function fitNarration(pcm: Float32Array, durationSec: number): { pcm: Float32Arr
     fitted[index] = pcm[left] * (1 - fraction) + pcm[right] * fraction
   }
   return { pcm: fitted, speed }
+}
+
+async function synthesizeRemote(
+  text: string,
+  voice: NarrationVoiceId,
+  signal?: AbortSignal,
+  onProgress?: AudioProgress,
+): Promise<{ pcm: Float32Array; sampleRate: number }> {
+  onProgress?.('loading_voice', 0)
+  const buffer = await fetchRemoteSpeech(text, voice, signal)
+  if (signal?.aborted) throw abortError()
+  onProgress?.('synthesizing_narration', 20)
+  const decoded = decodeWav(new Uint8Array(buffer))
+  return {
+    pcm: resample(decoded.pcm, decoded.sampleRate, SAMPLE_RATE),
+    sampleRate: SAMPLE_RATE,
+  }
 }
 
 /** A quiet, original ambient bed made with oscillators—no external music file is needed. */
@@ -315,12 +334,19 @@ export async function prepareAudio({
   if (narration && cleanText(script)) {
     try {
       onProgress?.('loading_voice', 0)
-      const tts = await getPhonon(voice, onProgress)
-      if (signal?.aborted) throw abortError()
-      onProgress?.('synthesizing_narration', 5)
-      const pcm = await tts.synth(cleanText(script), { signal, voice })
+      let speech: { pcm: Float32Array; sampleRate: number }
+      if (isRemoteVoiceId(voice)) {
+        speech = await synthesizeRemote(cleanText(script), voice, signal, onProgress)
+      } else {
+        if (!isPhononVoiceId(voice)) throw new Error(`Unknown narration voice: ${voice}`)
+        const tts = await getPhonon(voice, onProgress)
+        if (signal?.aborted) throw abortError()
+        onProgress?.('synthesizing_narration', 5)
+        const pcm = await tts.synth(cleanText(script), { signal, voice })
+        speech = { pcm, sampleRate: SAMPLE_RATE }
+      }
       if (isAbort(null, signal)) throw abortError()
-      const fitted = fitNarration(pcm, durationSec)
+      const fitted = fitNarration(speech.pcm, durationSec)
       narrationPcm = fitted.pcm
       if (fitted.speed > 1.8) {
         warning = 'Narration was sped up to fit the selected duration.'

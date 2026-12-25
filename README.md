@@ -17,12 +17,15 @@ React / Vite frontend
         +-- GET /api/jobs/:id       durable status and progress
         |     POST /api/jobs/:id/cancel
         |
+        +-- GET /api/voices         local + configured ElevenLabs catalog
+        +-- POST /api/speech        server-side Kokoro/ElevenLabs WAV narration
+        |
         v
 Vercel Daemon (renderer/)
         |
         +-- source images, optional routed Chromium capture, or labeled placeholders
         +-- bounded CPU camera movement; no GPU AI clips on this path
-        +-- server-side Phonon 31m CPU narration (five voices)
+        +-- server-side Phonon, Kokoro, or ElevenLabs narration
         +-- music mixing, burned-in captions, FFmpeg H.264/AAC
         |
         v
@@ -49,9 +52,10 @@ The CPU FFmpeg path applies a bounded zoom/pan camera move to static captures an
 
 1. Deploy the root Vite app to Vercel with `VITE_VERCEL=1` and same-origin API URLs.
 2. Create a **private** Vercel Blob store and connect it to the project. On Vercel the SDK can use OIDC automatically; outside Vercel set `BLOB_READ_WRITE_TOKEN` (and, when using OIDC explicitly, `BLOB_STORE_ID`). Do not commit either value.
-3. Create the Queue topic `url2video-render` in region `iad1` (or set `QUEUE_REGION` consistently for both producer and Daemon). Set `RENDER_QUEUE_TOPIC` and `RENDER_QUEUE_GROUP` if different names are needed. Both clients explicitly use an unpinned deployment scope so jobs remain consumable across production rollouts.
-4. Deploy a **production** or custom environment. The included `vercel.json` declares one `cpu_renderer` Daemon in `iad1`, using the repository-root Docker context and `Dockerfile.cpu`, 2 GiB memory, and a port-8080 `/health` probe. The image copies the pinned `public/phonon` assets to `/app/assets/phonon` and installs Chromium plus its Linux runtime libraries. Chromium capture is opt-in and may require increasing the Daemon to 4 GiB or more; review the memory and cost implications before enabling it. Hobby currently permits 1 GiB or 2 GiB Daemon instances; a continuously running 2 GiB instance also consumes the documented monthly Provisioned Memory quota.
-5. Verify `/api/health`, then submit a render and poll its status. The Daemon stores progress in Blob and acknowledges queue deliveries only after processing. Long renders are not expected to fit in one standard Function invocation.
+3. Optional narration providers: set `ELEVENLABS_API_KEY` in the Vercel project environment to enable the account's ElevenLabs voice catalog and cloud synthesis. The existing `ELEVEN_LABS_API_KEY` variable name is also accepted. Kokoro is available without that key, but its first CPU request downloads the ONNX model from Hugging Face and needs sufficient network, memory, and Function/Daemon duration. The key is used only by `/api/voices` and `/api/speech`; never expose it through `VITE_` variables.
+4. Create the Queue topic `url2video-render` in region `iad1` (or set `QUEUE_REGION` consistently for both producer and Daemon). Set `RENDER_QUEUE_TOPIC` and `RENDER_QUEUE_GROUP` if different names are needed. Both clients explicitly use an unpinned deployment scope so jobs remain consumable across production rollouts.
+5. Deploy a **production** or custom environment. The included `vercel.json` declares one `cpu_renderer` Daemon in `iad1`, using the repository-root Docker context and `Dockerfile.cpu`, 2 GiB memory, and a port-8080 `/health` probe. The image copies the pinned `public/phonon` assets to `/app/assets/phonon` and installs Chromium plus its Linux runtime libraries. Chromium capture is opt-in and may require increasing the Daemon to 4 GiB or more; review the memory and cost implications before enabling it. Hobby currently permits 1 GiB or 2 GiB Daemon instances; a continuously running 2 GiB instance also consumes the documented monthly Provisioned Memory quota.
+6. Verify `/api/health`, then submit a render and poll its status. The Daemon stores progress in Blob and acknowledges queue deliveries only after processing. Long renders are not expected to fit in one standard Function invocation.
 
 Daemons do not support Preview deployments, inbound HTTP/TCP traffic, persistent local storage, autoscaling, or `vercel dev` in the current beta. Use production/custom environments for live Daemon testing and run the image locally for development. Large MP4 and SRT files are stored in Blob, not returned as JSON Function responses. Downloads use short-lived, pathname-scoped signed URLs; the app routes do not expose store credentials.
 
@@ -70,7 +74,7 @@ The real tests produce and decode an H.264/AAC MP4, check SRT captions, and synt
 
 ## Browser fallback
 
-The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text and storyboard timings, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve in the studio for natural neural narration. WebGL camera compositing is used when available; a clearly labeled Canvas 2D/MediaRecorder compatibility path is used when WebCodecs or WebGL is unavailable, and some Chromium builds need a smaller canvas for that path. A self-contained eSpeak-NG voice is used and labeled when neural narration is unavailable.
+The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, optional generated music, editable script text and storyboard timings, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve for on-device Phonon narration. When an API is configured, the picker also offers eight Kokoro voices and the configured ElevenLabs account's voices; `/api/speech` synthesizes those remotely and returns WAV audio to the existing browser audio pipeline. ElevenLabs requires `ELEVENLABS_API_KEY` or the `ELEVEN_LABS_API_KEY` alias, while Kokoro's first load downloads its model. WebGL camera compositing is used when available; a clearly labeled Canvas 2D/MediaRecorder compatibility path is used when WebCodecs or WebGL is unavailable, and some Chromium builds need a smaller canvas for that path. A self-contained eSpeak-NG voice is used and labeled when the selected neural narration is unavailable.
 
 ### Production boundaries
 
@@ -82,6 +86,7 @@ The pinned model and voice files live in `public/phonon`. Vite serves that direc
 ## Open-source stack
 
 - [Phonon 31m](https://huggingface.co/gradium/phonon-31m-en) — Apache-2.0 English narration, loaded through `phonon-tts` (MIT OR Apache-2.0).
+- [Kokoro-82M](https://github.com/hexgrad/kokoro) — Apache-2.0 open-weight narration with selectable voices, loaded through `kokoro-js` on the API/renderer CPU.
 - [Sharp](https://github.com/lovell/sharp) — server-side image decoding and SVG/raster visual assets.
 - [FFmpeg](https://ffmpeg.org/) — H.264/AAC encoding, CPU camera movement, captions, and audio mixing.
 - [Playwright](https://playwright.dev/) and [Chromium](https://www.chromium.org/) — optional real public-page screenshots with pinned request routing.
@@ -89,7 +94,9 @@ The pinned model and voice files live in `public/phonon`. Vite serves that direc
 - [Modal](https://modal.com/docs), [ComfyUI](https://github.com/Comfy-Org/ComfyUI), [Diffusers](https://github.com/huggingface/diffusers), and [Wan2.2](https://github.com/Wan-Video/Wan2.2) — legacy optional GPU image/video pipeline. Wan2.2 requires the Modal A100-80GB configuration; it is not run on Vercel CPU Daemons.
 - [HyperFrames](https://github.com/heygen-com/hyperframes) and [Piper](https://github.com/OHF-Voice/piper1-gpl) — legacy browser/worker motion-graphics and narration options.
 
-Modal model weights and neural voice files are intentionally not committed to the legacy GPU recipe. The pinned Phonon assets are tracked once in `public/phonon` with their license.
+ElevenLabs is a separate cloud voice provider, not an open-source model. Its voices are fetched from the account's API and synthesis requires the server-side `ELEVENLABS_API_KEY` or `ELEVEN_LABS_API_KEY` alias; usage may incur provider charges. Piper remains available in the legacy worker as described in [`worker/README.md`](worker/README.md).
+
+Modal model weights and neural voice files are intentionally not committed to the legacy GPU recipe. The pinned Phonon assets are tracked once in `public/phonon` with their license. Kokoro model files are downloaded at runtime and are not committed.
 
 ## Local development
 
@@ -124,6 +131,8 @@ The Modal recipe requests an A100-80GB and mounts a persistent Modal Volume. It 
 | `GET` | `/api/meta?url=…` | Return basic link metadata for the studio |
 | `POST` | `/api/analyze` | Read a bounded public page/profile; pass `cursor` to resume |
 | `POST` | `/api/jobs` | Create a validated Vercel CPU render job |
+| `GET` | `/api/voices` | List local voices and, when configured, ElevenLabs account voices |
+| `POST` | `/api/speech` | Synthesize Kokoro/ElevenLabs narration as mono WAV |
 | `GET` | `/api/jobs/:id` | Poll durable status, stage, progress, and download URLs |
 | `POST` | `/api/jobs/:id/cancel` | Cancel a queued/active job |
 | `GET` | `/api/jobs/:id/download` | Download the completed MP4 (signed redirect on Vercel) |
@@ -145,6 +154,6 @@ RUN_PHONON_TESTS=1 npm test --prefix renderer
 .venv/bin/python -m py_compile worker/*.py
 ```
 
-The tests cover validation, edited storyboard timing, atomic claim recovery and retry limits, worker authentication/fencing, DNS pinning, command construction, captions, placeholder assets, cursor safety, real Chromium screenshots, WebGL pixel readback, real MP4/audio decoding with camera movement, and narration voices when their assets are enabled. Mocked crawler tests and local renders are not evidence of a live Vercel Queue/Blob/Daemon deployment, live Redis integration, GPU inference, or access to a real social profile; those require the production services and a publicly reachable target.
+The tests cover validation, edited storyboard timing, atomic claim recovery and retry limits, worker authentication/fencing, DNS pinning, command construction, captions, placeholder assets, cursor safety, real Chromium screenshots, WebGL pixel readback, real MP4/audio decoding with camera movement, narration voices when their assets are enabled, and mocked ElevenLabs/Kokoro provider requests. Mocked provider tests and local renders are not evidence of a live ElevenLabs account, a live Vercel Queue/Blob/Daemon deployment, live Redis integration, GPU inference, or access to a real social profile; those require the production services and a publicly reachable target.
 
 For a local FFmpeg binary, set `FFMPEG_BIN` to an executable (the test suite does not download one). Chromium tests use the npm-packaged runtime and skip explicitly if the host lacks its Linux libraries; the CPU Docker image installs them. No deployment is performed by the test suite.

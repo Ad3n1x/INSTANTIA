@@ -17,7 +17,7 @@ export interface SpeechPcm {
 }
 
 /** Decode the mono PCM WAV emitted by the self-contained eSpeak build. */
-function decodeWav(bytes: Uint8Array): SpeechPcm {
+export function decodeWav(bytes: Uint8Array): SpeechPcm {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (bytes.length < 44 || view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
     throw new Error('The compatibility voice returned an invalid WAV file')
@@ -51,7 +51,7 @@ function decodeWav(bytes: Uint8Array): SpeechPcm {
   return { pcm, sampleRate }
 }
 
-function resample(pcm: Float32Array, inputRate: number, outputRate: number): Float32Array {
+export function resample(pcm: Float32Array, inputRate: number, outputRate: number): Float32Array {
   if (inputRate === outputRate) return pcm
   const length = Math.max(1, Math.round((pcm.length / inputRate) * outputRate))
   const output = new Float32Array(length)

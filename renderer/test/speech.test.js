@@ -13,3 +13,24 @@ test('all five narration voices synthesize non-silent server PCM', { skip: enabl
     assert.ok(result.pcm.some((sample) => Math.abs(sample) > 0.001))
   }
 })
+
+test('renderer dispatches ElevenLabs voices through the remote provider', async () => {
+  let request
+  const bytes = Uint8Array.from([0, 0, 255, 127])
+  const result = await synthesizeSpeech('Hello from the remote renderer.', {
+    voice: 'elevenlabs:voice_123',
+    env: { ELEVENLABS_API_KEY: 'test-secret' },
+    fetchImpl: async (url, init) => {
+      request = { url, init }
+      return {
+        ok: true,
+        headers: new Headers({ 'content-length': String(bytes.byteLength) }),
+        arrayBuffer: async () => bytes.buffer,
+      }
+    },
+  })
+  assert.equal(request.url.searchParams.get('output_format'), 'pcm_24000')
+  assert.equal(result.sampleRate, 24_000)
+  assert.equal(result.pcm.length, 2)
+  assert.ok(result.pcm[1] > 0.99)
+})

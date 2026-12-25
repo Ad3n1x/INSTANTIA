@@ -43,7 +43,7 @@ export const API_BASE_URL = sameOriginApi ? '' : rawBase.replace(/\/+$/, '')
 export const hybridApiEnabled = Boolean(rawBase)
 export const vercelServerlessEnabled = import.meta.env.VITE_VERCEL === '1'
 
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   return sameOriginApi || vercelServerlessEnabled ? path : `${API_BASE_URL}${path}`
 }
 
