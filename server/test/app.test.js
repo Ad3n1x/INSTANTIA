@@ -49,7 +49,7 @@ test('API supports the complete worker job lifecycle', async (t) => {
   const captionsPath = path.join(artifactDir, created.id, 'captions.srt')
   await fs.writeFile(captionsPath, '1\\n00:00:00,000 --> 00:00:06,000\\nHello\\n')
   const updateResponse = await fetch(`${base}/api/worker/jobs/${created.id}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-worker-claim': claimed.claimToken },
     body: JSON.stringify({ status: 'completed', stage: 'completed', progress: 100, outputPath, captionsPath }),
   })
   assert.equal(updateResponse.status, 200)

@@ -63,7 +63,24 @@ export function sanitizeAnalysis(value) {
   }
 }
 
-export function parseCpuRenderInput(body = {}) {
+export function validateCompleteAnalysis(analysis) {
+  if (!analysis?.profile) return
+  const profile = analysis.profile
+  const consistent = profile.complete === true
+    && Array.isArray(profile.posts)
+    && profile.failedPosts === 0
+    && profile.discoveredPosts > 0
+    && profile.posts.length === profile.discoveredPosts
+    && profile.profilePagesRead === profile.profilePagesDiscovered
+    && analysis.coverage === 'public-profile-complete'
+  if (!consistent) {
+    const error = new ValidationError('Profile coverage is incomplete or inconsistent; finish pagination before rendering')
+    error.status = 409
+    throw error
+  }
+}
+
+export function parseCpuRenderInput(body = {}, { requireProfileAnalysis = true } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ValidationError('Invalid render payload')
   // AI clips are deliberately not accepted by the CPU pipeline. The UI hides
   // this option and the renderer uses source images/placeholders instead.
@@ -78,15 +95,11 @@ export function parseCpuRenderInput(body = {}) {
   const script = body.script == null || body.script === '' ? null : body.script
   if (script && script.length > CPU_SCRIPT_LIMIT) throw new ValidationError(`Narration script is limited to ${CPU_SCRIPT_LIMIT} characters`)
   const analysis = sanitizeAnalysis(body.analysis)
-  if (!analysis && likelyProfile(input.url)) {
+  if (requireProfileAnalysis && !analysis && likelyProfile(input.url)) {
     const error = new ValidationError('Complete public profile analysis is required before rendering this profile')
     error.status = 409
     throw error
   }
-  if (analysis?.profile && analysis.profile.complete !== true) {
-    const error = new ValidationError('Profile coverage is incomplete; finish pagination before rendering')
-    error.status = 409
-    throw error
-  }
+  if (requireProfileAnalysis) validateCompleteAnalysis(analysis)
   return { ...input, voice, script, analysis }
 }

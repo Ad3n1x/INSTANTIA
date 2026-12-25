@@ -9,7 +9,7 @@ React / Vite frontend
         |
         +-- POST /api/analyze
         |       bounded public-page/profile reader
-        |       cursor-based resumable pagination
+        |       server-held, revisioned analysis receipts
         |
         +-- POST /api/jobs
         |       validated render request -> Vercel Queue url2video-render
@@ -40,7 +40,7 @@ The reader accepts ordinary public HTTP(S) pages and supported public Instagram,
 
 Public HTML and image fetches resolve DNS once, reject every non-public answer, and connect only to those validated addresses; every redirect is validated again. Server metadata and analysis use this pinned reader rather than a third-party URL-fetching service. The browser uses the configured API for rich metadata and otherwise keeps a basic offline link preview. The optional `browserCapture` render option uses Playwright/Chromium for a real screenshot. Its HTTP(S) requests are routed through the same bounded pinned fetcher, WebSockets are closed, and unrouted browser DNS is disabled. Capture does not make JavaScript-only profile analysis complete: coverage warnings still apply. If Chromium cannot launch, the render explicitly warns and uses source imagery or placeholders instead.
 
-The API supports resuming an analysis by passing the previous response's `nextCursor` as `cursor` with the same URL. The browser client follows cursors automatically during a normal analysis and retains the last cursor in the same browser session; a failed or interrupted analysis can be resumed by clicking Analyze again. Coverage warnings are shown in the studio and must be addressed before profile rendering is enabled.
+The API supports resuming an analysis by passing the previous response's `nextCursor` as `cursor` with the same URL. Vercel cursors are opaque, revisioned references to analysis state held in the private job store; they are not client-editable JSON claims. The browser follows cursors automatically and retains the last cursor in the same browser session. A failed or interrupted analysis can be resumed by clicking Analyze again, while stale, cross-URL, or forged cursors fail closed. Render creation accepts the completed server receipt ID, never a browser-supplied `analysis` object, so profile completeness and source evidence cannot be forged by the caller. Coverage warnings are shown in the studio and must be addressed before profile rendering is enabled.
 
 ### Editable storyboards and camera compositing
 
@@ -115,7 +115,7 @@ The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixe
 
 ### Production boundaries
 
-- Vercel Blob job updates are read-modify-write operations, not an atomic cross-process compare-and-swap. Multi-writer cancellation/progress fencing requires shared atomic state such as Redis or an equivalent conditional-write design.
+- Vercel Blob job updates use ETag conditional writes with a bounded retry for ordinary updates; revisioned analysis receipts use compare-and-swap and reject stale cursors. Local file updates are serialized and replaced atomically. This protects cancellation/progress and pagination updates across processes, but live Blob behavior still requires production verification.
 - Browser previews and the browser encoder load external image URLs directly. Route untrusted imagery through a bounded DNS-pinned media proxy before treating the browser path as SSRF-safe; the server-side page, image, and Chromium fetchers already use pinned transports.
 
 The pinned model and voice files live in `public/phonon`. Vite serves that directory as `/phonon`, and the Daemon reads the same files from its container at `/app/assets/phonon`; the assets are not duplicated. If neural narration is unavailable in the browser, the compatibility voice is labeled. Cross-origin websites cannot always be captured by a browser.

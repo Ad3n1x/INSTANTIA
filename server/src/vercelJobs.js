@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { QueueClient } from '@vercel/queue'
 import { createJobStore } from '../../renderer/src/store.js'
 import { metadataFromAnalysis } from './metadata.js'
-import { analyzeVercel } from './vercelAnalysis.js'
-import { parseCpuRenderInput, sanitizeAnalysis } from './cpuValidation.js'
+import { analyzeVercel, publicAnalysis } from './vercelAnalysis.js'
+import { parseCpuRenderInput, sanitizeAnalysis, validateCompleteAnalysis } from './cpuValidation.js'
 import { ValidationError } from './validation.js'
+import { readAnalysisReceipt } from './analysisReceipts.js'
 import { isReadOnlyExplorerJob, publicExplorerInput, publicExplorerReport } from './explorerResponse.js'
 
 export const RENDER_QUEUE_TOPIC = process.env.RENDER_QUEUE_TOPIC || 'url2video-render'
@@ -12,7 +13,9 @@ export const RENDER_QUEUE_GROUP = process.env.RENDER_QUEUE_GROUP || 'cpu-rendere
 
 export function publicJob(job) {
   if (!job) return null
-  const { outputPath, captionsPath, plan, authorizedOrigins, ...safe } = job
+  const {
+    outputPath, captionsPath, plan, authorizedOrigins, state, analysis, ...safe
+  } = job
   // Explorer responses are allowlisted separately. Authenticated reports and
   // their input are never public, even when a read-only crawl also succeeded.
   if (job.kind === 'explore') {
@@ -26,6 +29,7 @@ export function publicJob(job) {
   }
   return {
     ...safe,
+    analysis: analysis ? publicAnalysis(analysis) : analysis,
     downloadUrl: job.status === 'completed' && job.kind !== 'analysis'
       ? (job.downloadUrl || job.outputUrl || null) : null,
     captionsUrl: job.status === 'completed' && job.kind !== 'analysis' ? (job.captionsUrl || null) : null,
@@ -34,6 +38,18 @@ export function publicJob(job) {
 
 function queueRegion() {
   return process.env.QUEUE_REGION || 'iad1'
+}
+
+function assertAnalysisSource(analysis, expectedUrl) {
+  if (!analysis) return
+  try {
+    const actual = new URL(analysis.sourceUrl)
+    const expected = new URL(expectedUrl)
+    if (actual.href !== expected.href || !['http:', 'https:'].includes(actual.protocol)
+      || actual.username || actual.password || expected.username || expected.password) throw new Error('mismatch')
+  } catch {
+    throw new ValidationError('Analysis source URL does not match the server-observed page')
+  }
 }
 
 export function createRenderQueue({ oidcToken, QueueClientClass = QueueClient } = {}) {
@@ -62,10 +78,21 @@ export async function createVercelRenderJob(body, {
   oidcToken, store = createJobStore({ oidcToken }), queue = null,
   queueFactory = createRenderQueue, analyze = analyzeVercel,
 } = {}) {
-  const input = parseCpuRenderInput(body)
-  let analysis = input.analysis
-  if (!analysis) {
+  // Analysis is evidence, not a browser-supplied rendering option. Always
+  // discard body.analysis and use either a completed server receipt or a fresh
+  // server-side analysis. This prevents forged profile.complete/sourceUrl claims.
+  const input = parseCpuRenderInput({ ...body, analysis: undefined }, { requireProfileAnalysis: false })
+  let analysis = null
+  let analysisState = null
+  let analysisJobId = null
+  if (input.analysisJobId) {
+    const receipt = await readAnalysisReceipt(store, input.analysisJobId, input.url, { mode: 'render' })
+    analysisState = receipt.state
+    analysis = sanitizeAnalysis(receipt.state.analysis)
+    analysisJobId = receipt.id
+  } else {
     const result = await analyze({ url: input.url, options: input.options })
+    analysisState = result.state
     if (!result.done) {
       const error = new ValidationError('Profile analysis is still in progress; resume its cursor before rendering')
       error.status = 409
@@ -73,11 +100,8 @@ export async function createVercelRenderJob(body, {
     }
     analysis = sanitizeAnalysis(result.state.analysis)
   }
-  if (analysis?.profile && analysis.profile.complete !== true) {
-    const error = new ValidationError('Profile coverage is incomplete; finish pagination before rendering')
-    error.status = 409
-    throw error
-  }
+  assertAnalysisSource(analysis, analysisState?.finalUrl || input.url)
+  validateCompleteAnalysis(analysis)
   const meta = metadataFromAnalysis(input.url, analysis || {})
   const now = new Date().toISOString()
   const job = {
@@ -85,7 +109,7 @@ export async function createVercelRenderJob(body, {
     createdAt: now, updatedAt: now, url: input.url, options: input.options,
     meta, analysis, script: input.script, voice: input.voice,
     plan: input.scenes ? { scenes: input.scenes, language: 'en', version: 3 } : null,
-    analysisJobId: null, analysisOnly: false,
+    analysisJobId, analysisOnly: false,
   }
   try {
     await store.put(job)

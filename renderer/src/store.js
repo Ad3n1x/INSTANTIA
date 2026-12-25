@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { get as getBlob, put as putBlob, issueSignedToken, presignUrl } from '@vercel/blob'
 
@@ -22,6 +23,18 @@ function blobAuthOptions(oidcToken) {
 
 function assertId(id) {
   if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error('Invalid job id')
+}
+
+function isPreconditionError(error) {
+  const status = Number(error?.statusCode || error?.status)
+  return status === 412 || status === 409
+    || /precondition|etag|conflict/i.test(String(error?.message || ''))
+}
+
+function revisionConflict() {
+  const error = new Error('The stored job changed; retry with the latest revision')
+  error.status = 409
+  return error
 }
 
 function localRoot() {
@@ -53,6 +66,7 @@ export class VercelJobStore {
     this.signUrl = signUrl
     this.prefix = prefix
     this.authOptions = authOptions
+    this.updateQueues = new Map()
   }
 
   get mode() { return this.localDir ? 'file' : 'blob' }
@@ -74,28 +88,43 @@ export class VercelJobStore {
     return path.join(this.localDir, 'artifacts', `${id}.${extension}`)
   }
 
-  async get(id) {
+  async read(id) {
     assertId(id)
     await this.init()
     if (this.localDir) {
-      try { return JSON.parse(await fs.readFile(this.localPath(id), 'utf8')) } catch (error) {
-        if (error.code === 'ENOENT') return null
+      try {
+        return { job: JSON.parse(await fs.readFile(this.localPath(id), 'utf8')), etag: null }
+      } catch (error) {
+        if (error.code === 'ENOENT') return { job: null, etag: null }
         throw error
       }
     }
     const result = await this.blob.get(`${this.prefix}/${id}.json`, { access: 'private', useCache: false, ...this.authOptions })
-    if (!result || result.statusCode !== 200 || !result.stream) return null
-    return JSON.parse(await new Response(result.stream).text())
+    if (!result || result.statusCode !== 200 || !result.stream) return { job: null, etag: null }
+    return {
+      job: JSON.parse(await new Response(result.stream).text()),
+      etag: result.etag || null,
+    }
   }
 
-  async put(job) {
+  async get(id) {
+    return (await this.read(id)).job
+  }
+
+  async writeJob(job) {
     assertId(job?.id)
     await this.init()
     const value = JSON.stringify(job)
     if (this.localDir) {
       const destination = this.localPath(job.id)
       await fs.mkdir(path.dirname(destination), { recursive: true })
-      await fs.writeFile(destination, value)
+      const temporary = `${destination}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        await fs.writeFile(temporary, value)
+        await fs.rename(temporary, destination)
+      } finally {
+        await fs.rm(temporary, { force: true }).catch(() => {})
+      }
       return job
     }
     await this.blob.put(`${this.prefix}/${job.id}.json`, Buffer.from(value), {
@@ -105,15 +134,99 @@ export class VercelJobStore {
     return job
   }
 
-  async update(id, patch) {
-    const current = await this.get(id)
+  async put(job) {
+    return this.writeJob(job)
+  }
+
+  nextJob(current, patch) {
     if (!current) return null
     // A late worker response must not resurrect a canceled or finished job.
-    if (current.status === 'canceled' && patch.status !== 'canceled') return current
-    if (current.status === 'completed' && patch.status !== 'completed') return current
-    const next = { ...current, ...patch, updatedAt: new Date().toISOString() }
-    await this.put(next)
+    if (['canceled', 'completed', 'failed'].includes(current.status) && patch.status !== current.status) return current
+    return { ...current, ...patch, updatedAt: new Date().toISOString() }
+  }
+
+  async serializeUpdate(id, operation) {
+    const previous = this.updateQueues.get(id) || Promise.resolve()
+    const run = previous.catch(() => {}).then(operation)
+    this.updateQueues.set(id, run)
+    try {
+      return await run
+    } finally {
+      if (this.updateQueues.get(id) === run) this.updateQueues.delete(id)
+    }
+  }
+
+  async updateLocal(id, patch) {
+    const current = (await this.read(id)).job
+    if (!current) return null
+    const next = this.nextJob(current, patch)
+    if (next === current) return current
+    await this.writeJob(next)
     return next
+  }
+
+  async updateBlob(id, patch) {
+    // Blob supports optimistic concurrency through ETags. Retry a conflicting
+    // read so a cancellation or newer progress update is never overwritten.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const { job: current, etag } = await this.read(id)
+      if (!current) return null
+      const next = this.nextJob(current, patch)
+      if (next === current) return current
+      if (!etag) throw new Error('Blob job updates require an ETag for optimistic concurrency')
+      try {
+        await this.blob.put(`${this.prefix}/${id}.json`, Buffer.from(JSON.stringify(next)), {
+          access: 'private', contentType: 'application/json', addRandomSuffix: false,
+          allowOverwrite: true, cacheControlMaxAge: 60, ifMatch: etag, ...this.authOptions,
+        })
+        return next
+      } catch (error) {
+        if (attempt === 2 || !isPreconditionError(error)) throw error
+      }
+    }
+    throw new Error('Blob job update could not be completed')
+  }
+
+  async update(id, patch) {
+    if (this.localDir) return this.serializeUpdate(id, () => this.updateLocal(id, patch))
+    return this.updateBlob(id, patch)
+  }
+
+  /**
+   * Advance a revisioned record only if the caller read that exact revision.
+   * This is used for analysis receipts, where replaying an old cursor must not
+   * silently overwrite a newer pagination batch.
+   */
+  async compareAndSwap(id, patch, expectedRevision) {
+    if (!Number.isInteger(expectedRevision) || expectedRevision < 1) throw new Error('Invalid job revision')
+    if (this.localDir) {
+      return this.serializeUpdate(id, async () => {
+        const current = (await this.read(id)).job
+        if (!current) return null
+        if (current.revision !== expectedRevision) throw revisionConflict()
+        const merged = this.nextJob(current, patch)
+        if (merged === current) return current
+        const next = { ...merged, revision: expectedRevision + 1 }
+        await this.writeJob(next)
+        return next
+      })
+    }
+    const { job: current, etag } = await this.read(id)
+    if (!current) return null
+    if (current.revision !== expectedRevision || !etag) throw revisionConflict()
+    const merged = this.nextJob(current, patch)
+    if (merged === current) return current
+    const next = { ...merged, revision: expectedRevision + 1 }
+    try {
+      await this.blob.put(`${this.prefix}/${id}.json`, Buffer.from(JSON.stringify(next)), {
+        access: 'private', contentType: 'application/json', addRandomSuffix: false,
+        allowOverwrite: true, cacheControlMaxAge: 60, ifMatch: etag, ...this.authOptions,
+      })
+      return next
+    } catch (error) {
+      if (isPreconditionError(error)) throw revisionConflict()
+      throw error
+    }
   }
 
   /** Save an MP4/SRT without buffering a large video through a Function response. */

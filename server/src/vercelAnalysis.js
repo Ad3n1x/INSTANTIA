@@ -179,6 +179,10 @@ function validateCursor(cursor, expectedUrl) {
   try { state = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) } catch {
     throw new ValidationError('Invalid analysis cursor')
   }
+  return validateState(state, expectedUrl)
+}
+
+function validateState(state, expectedUrl) {
   if (!state || state.v !== 1 || state.url !== expectedUrl || !state.analysis
     || !Array.isArray(state.queue) || !Array.isArray(state.seen)
     || typeof state.id !== 'string' || !safeUrl(state.finalUrl)) {
@@ -365,12 +369,16 @@ export async function analyzeVercel({
   url,
   options = {},
   cursor = null,
+  resumeState = null,
   fetchHtml = fetchPublicHtml,
   batchSize = VERCEL_BATCH_SIZE,
 }) {
-  const state = cursor
-    ? validateCursor(cursor, url)
-    : await initialize(url, { ...DEFAULT_OPTIONS, ...options }, fetchHtml)
+  if (resumeState && cursor) throw new ValidationError('Choose either an analysis cursor or server state')
+  const state = resumeState
+    ? validateState(resumeState, url)
+    : cursor
+      ? validateCursor(cursor, url)
+      : await initialize(url, { ...DEFAULT_OPTIONS, ...options }, fetchHtml)
   if (!state.profile || !state.options.includeProfile || state.queue.length === 0) {
     finalize(state)
     return { state, done: true, nextCursor: null }

@@ -1,4 +1,5 @@
-import { ExternalLink, Globe, Loader2, MousePointerClick, Sparkles } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ExternalLink, Globe, Image as ImageIcon, Loader2, MousePointerClick, Sparkles } from 'lucide-react'
 import { apiUrl } from '../lib/api'
 import { explorerSceneCount, type ExplorerJob } from '../lib/explorer'
 
@@ -11,6 +12,34 @@ interface ExplorerPanelProps {
   apiAvailable: boolean
   onExplore: () => void
   onApply: () => void
+}
+
+interface ExplorerImageProps {
+  src: string
+  alt: string
+  className?: string
+}
+
+function mediaUrl(value: string): string {
+  return /^https?:\/\//i.test(value) ? value : apiUrl(value)
+}
+
+function ExplorerImage({ src, alt, className = '' }: ExplorerImageProps) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [src])
+  if (failed) {
+    return <span className={`explorer-image-fallback ${className}`}><ImageIcon size={18} /> Preview unavailable</span>
+  }
+  return (
+    <img
+      className={className}
+      src={src}
+      alt={alt}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+    />
+  )
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -26,6 +55,9 @@ export default function ExplorerPanel({
 }: ExplorerPanelProps) {
   const report = job?.status === 'completed' ? job.report : null
   const sceneCount = explorerSceneCount(report)
+  const websiteImages = report && Array.isArray(report.intelligence?.images)
+    ? report.intelligence.images.slice(0, 6)
+    : []
   return (
     <section className="explorer-panel" aria-labelledby="explorer-title">
       <div className="explorer-panel-head">
@@ -61,9 +93,22 @@ export default function ExplorerPanel({
             )}
           </div>
           {report.warnings?.length > 0 && <div className="warning">{report.warnings.join(' ')}</div>}
+          {websiteImages.length > 0 && (
+            <div className="explorer-website-images">
+              <div className="explorer-media-label"><ImageIcon size={14} /> Images found on the website</div>
+              <div className="explorer-image-grid">
+                {websiteImages.map((image, index) => (
+                  <div className="explorer-image-card" key={`${image}-${index}`}>
+                    <ExplorerImage src={mediaUrl(image)} alt={`Website image ${index + 1}`} className="explorer-source-image" />
+                    <a href={mediaUrl(image)} target="_blank" rel="noreferrer">Open original <ExternalLink size={11} /></a>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="explorer-pages">
             {report.pages.map((page) => {
-              const screenshot = page.screenshot?.url ? apiUrl(page.screenshot.url) : null
+              const screenshot = page.screenshot?.url ? mediaUrl(page.screenshot.url) : null
               return (
                 <article className="explorer-page" key={page.id}>
                   <div className="explorer-page-head">
@@ -72,7 +117,12 @@ export default function ExplorerPanel({
                   </div>
                   <a href={page.url} target="_blank" rel="noreferrer">{page.url} <ExternalLink size={12} /></a>
                   {page.headings?.length ? <p>{page.headings.slice(0, 3).join(' · ')}</p> : null}
-                  {screenshot && <a href={screenshot} target="_blank" rel="noreferrer" className="explorer-screenshot-link">View captured viewport</a>}
+                  {screenshot ? (
+                    <figure className="explorer-capture">
+                      <ExplorerImage src={screenshot} alt={`Captured viewport of ${page.title || page.url}`} className="explorer-capture-image" />
+                      <figcaption><a href={screenshot} target="_blank" rel="noreferrer">Open full-size capture <ExternalLink size={11} /></a></figcaption>
+                    </figure>
+                  ) : <div className="explorer-capture-empty"><ImageIcon size={15} /> No viewport image was saved</div>}
                 </article>
               )
             })}

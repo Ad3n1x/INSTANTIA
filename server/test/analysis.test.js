@@ -44,7 +44,7 @@ test('queued analysis is public-safe and can be reused by a render job', async (
     text: 'raw document text should not be exposed',
   }
   const updateResponse = await fetch(`${base}/api/worker/jobs/${analysisJob.id}`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-worker-claim': claimed.claimToken },
     body: JSON.stringify({
       status: 'completed', stage: 'analysis_complete', progress: 100,
       analysis, meta: { ...meta, title: 'Analyzed title' }, plan: { scenes: [] },

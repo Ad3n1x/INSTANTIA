@@ -28,6 +28,7 @@ test('analysis payload excludes raw text and incomplete profiles cannot render',
   assert.equal('text' in safe, false)
   assert.equal(safe.profile.complete, true)
   assert.throws(() => parseCpuRenderInput({ url: completeProfile.sourceUrl, analysis: { ...completeProfile, profile: { ...completeProfile.profile, complete: false } } }), (error) => error.status === 409)
+  assert.throws(() => parseCpuRenderInput({ url: completeProfile.sourceUrl, analysis: { ...completeProfile, profile: { ...completeProfile.profile, failedPosts: 1 } } }), (error) => error.status === 409)
   assert.throws(() => parseCpuRenderInput({ url: completeProfile.sourceUrl }), (error) => error.status === 409)
   assert.equal(parseCpuRenderInput({ url: 'https://example.com' }).analysis, null)
 })
