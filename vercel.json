@@ -1,0 +1,45 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "installCommand": "npm install",
+  "functions": {
+    "api/*.js": {
+      "maxDuration": 60
+    },
+    "api/**/*.js": {
+      "maxDuration": 60
+    },
+    "api/meta.js": {
+      "maxDuration": 30
+    },
+    "api/health.js": {
+      "maxDuration": 30
+    },
+    "api/jobs/[id].js": {
+      "maxDuration": 30
+    },
+    "api/jobs/[id]/cancel.js": {
+      "maxDuration": 30
+    },
+    "api/jobs/[id]/captions.js": {
+      "maxDuration": 30
+    }
+  },
+  "daemons": {
+    "cpu_renderer": {
+      "root": ".",
+      "entrypoint": "Dockerfile.cpu",
+      "command": ["node", "daemon.js"],
+      "instances": { "iad1": 1 },
+      "resources": { "requests": { "memory": "2Gi" } },
+      "livenessProbe": {
+        "httpGet": { "port": 8080, "path": "/health" },
+        "periodSeconds": 30,
+        "timeoutSeconds": 2,
+        "failureThreshold": 3
+      },
+      "terminationGracePeriodSeconds": 30
+    }
+  }
+}

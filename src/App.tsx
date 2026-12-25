@@ -11,7 +11,7 @@ import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
 import {
-  API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForAnalysis, waitForHybridJob,
+  API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForHybridJob,
 } from './lib/api'
 import { defaultNarrationScript, NARRATION_VOICES, type NarrationVoiceId } from './lib/narration'
 
@@ -45,6 +45,20 @@ function loadHistory(): HistoryItem[] {
 }
 
 type Phase = 'idle' | 'loading-meta' | 'ready' | 'generating' | 'done' | 'error'
+
+const ANALYSIS_CURSOR_PREFIX = 'url2video-analysis-cursor:'
+
+function savedAnalysisCursor(url: string): string | null {
+  try { return sessionStorage.getItem(`${ANALYSIS_CURSOR_PREFIX}${encodeURIComponent(url)}`) } catch { return null }
+}
+
+function saveAnalysisCursor(url: string, cursor: string | null) {
+  const key = `${ANALYSIS_CURSOR_PREFIX}${encodeURIComponent(url)}`
+  try {
+    if (cursor) sessionStorage.setItem(key, cursor)
+    else sessionStorage.removeItem(key)
+  } catch { /* storage is an optional resume aid, not job state */ }
+}
 
 const STAGE_LABELS: Record<string, string> = {
   queued: 'Waiting for a render worker',
@@ -83,7 +97,7 @@ export default function App() {
   const [voice, setVoice] = useState<NarrationVoiceId>('reuben')
   const [script, setScript] = useState('')
   const [scriptDirty, setScriptDirty] = useState(false)
-  const [renderMode, setRenderMode] = useState<'hybrid' | 'browser'>(hybridApiEnabled ? 'hybrid' : 'browser')
+  const [renderMode, setRenderMode] = useState<'hybrid' | 'browser'>(hybridApiEnabled && !vercelServerlessEnabled ? 'hybrid' : 'browser')
   const [audioWarning, setAudioWarning] = useState<string | null>(null)
   const [progress, setProgress] = useState(0)
   const [videoUrl, setVideoUrl] = useState<string | null>(null)
@@ -99,8 +113,11 @@ export default function App() {
 
   const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
   const busy = phase === 'loading-meta' || phase === 'generating'
-  const useHybrid = hybridApiEnabled && renderMode === 'hybrid'
+  const useHybrid = hybridApiEnabled && !vercelServerlessEnabled && renderMode === 'hybrid'
   const visibleScript = meta && !scriptDirty ? defaultNarrationScript(meta, duration) : script
+  const profileIncomplete = Boolean(meta?.analysis?.profile && (
+    vercelServerlessEnabled ? meta.analysis.profile.complete !== true : meta.analysis.profile.complete === false
+  ))
 
   useEffect(() => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(history.slice(0, 24))) } catch { /* ignore */ }
@@ -141,19 +158,29 @@ export default function App() {
     setCaptionsUrl(null)
     try {
       let m: LinkMeta
-      if (hybridApiEnabled) {
+      if (hybridApiEnabled || vercelServerlessEnabled) {
         try {
-          const queued = await createAnalysisJob(url, controller.signal)
+          const resumeCursor = vercelServerlessEnabled ? savedAnalysisCursor(url) : null
+          const queued = await createAnalysisJob(url, controller.signal, (update) => {
+            setStage(update.stage)
+            setProgress(update.progress)
+            if (vercelServerlessEnabled) saveAnalysisCursor(url, update.nextCursor || null)
+          }, resumeCursor)
           queuedAnalysisId = queued.id
           analysisJobRef.current = queued.id
           setStage(queued.stage)
           setProgress(queued.progress)
-          const result = await waitForAnalysis(queued.id, (update) => {
-            setStage(update.stage)
-            setProgress(update.progress)
-          }, controller.signal)
+          const result = queued.status === 'completed'
+            ? queued
+            : await waitForAnalysis(queued.id, (update) => {
+              setStage(update.stage)
+              setProgress(update.progress)
+            }, controller.signal)
           if (!result.meta) throw new Error('The analysis did not include link metadata')
           m = { ...result.meta, url, analysis: result.analysis }
+          if (vercelServerlessEnabled && result.analysis?.profile && result.analysis.profile.complete !== true) {
+            setAnalysisNotice('Public profile coverage is incomplete. Finish pagination before generating a profile video.')
+          }
           setAnalysisJobId(queued.id)
           analysisJobRef.current = null
         } catch (error) {
@@ -163,8 +190,10 @@ export default function App() {
             queuedAnalysisId = null
             analysisJobRef.current = null
           }
-          setAnalysisNotice('Worker analysis is unavailable. Showing basic link metadata; you can still render in the browser.')
-          m = await fetchMeta(url, API_BASE_URL || (hybridApiEnabled ? 'same-origin' : ''))
+          setAnalysisNotice(vercelServerlessEnabled
+            ? 'Vercel analysis is unavailable. Showing basic link metadata; Analyze again to resume the saved cursor if one was available.'
+            : 'Worker analysis is unavailable. Showing basic link metadata; you can still render in the browser.')
+          m = await fetchMeta(url, vercelServerlessEnabled ? 'same-origin' : API_BASE_URL || (hybridApiEnabled ? 'same-origin' : ''))
         }
       } else {
         m = await fetchMeta(url)
@@ -215,7 +244,7 @@ export default function App() {
   }
 
   const onGenerate = async () => {
-    if (!meta || phase === 'generating') return
+    if (!meta || phase === 'generating' || profileIncomplete) return
     setError('')
     setPhase('generating')
     setProgress(0)
@@ -228,11 +257,18 @@ export default function App() {
     generationController.current = controller
     let hybridJobId: string | null = null
     try {
-      if (useHybrid) {
-        const job = await createHybridJob({
+      if (useHybrid || vercelServerlessEnabled) {
+        const jobInput = {
           url: meta.url, template: templateId, aspect, durationSec: duration,
-          aiClips, narration, music, analysisJobId, includeProfile: true,
-        })
+          aiClips: vercelServerlessEnabled ? false : aiClips, narration, music,
+          analysisJobId, includeProfile: true,
+          analysis: vercelServerlessEnabled ? meta.analysis : undefined,
+          script: vercelServerlessEnabled ? (scriptDirty ? script : visibleScript) : undefined,
+          voice,
+        }
+        const job = vercelServerlessEnabled
+          ? await createVercelRenderJob(jobInput)
+          : await createHybridJob(jobInput)
         hybridJobId = job.id
         setStage(job.stage)
         const result = await waitForHybridJob(job.id, (update) => {
@@ -321,11 +357,13 @@ export default function App() {
           <div className="hero-badge"><Sparkles size={13} /> Paste a link. Get a video.</div>
           <h1>Turn <span className="grad">any URL</span> into a<br />watchable video</h1>
           <p>
-            {useHybrid
-              ? 'Paste a link and our hybrid pipeline will storyboard it, generate AI clips on a GPU worker, add narration and captions, and encode a polished MP4.'
-              : hybridApiEnabled
-                ? 'Paste a link and create a narrated, captioned video in your browser. You can switch to the remote Hybrid GPU pipeline above.'
-                : 'Paste a link and create a narrated, captioned video in your browser with on-device voice and optional music.'}
+            {vercelServerlessEnabled
+              ? 'Paste a public link. Vercel analyzes the page and public profile coverage, then a CPU Daemon renders server-side narration, captions, music, and the MP4.'
+              : useHybrid
+                ? 'Paste a link and our hybrid pipeline will storyboard it, generate AI clips on a GPU worker, add narration and captions, and encode a polished MP4.'
+                : hybridApiEnabled
+                  ? 'Paste a link and create a narrated, captioned video in your browser. You can switch to the remote Hybrid GPU pipeline above.'
+                  : 'Paste a link and create a narrated, captioned video in your browser with on-device voice and optional music.'}
           </p>
 
           <form className="urlbar" onSubmit={onSubmit}>
@@ -412,7 +450,9 @@ export default function App() {
                       <div className="field-hint">
                         Public {meta.analysis.profile.platform} profile · {meta.analysis.profile.posts.length} readable
                         {' '}{meta.analysis.profile.posts.length === 1 ? 'post' : 'posts'}
-                        {meta.analysis.profile.postLimit > 0 ? ` (limit ${meta.analysis.profile.postLimit})` : ' · post reading disabled'}
+                        {meta.analysis.profile.postLimit === null
+                          ? (meta.analysis.profile.complete ? ' · all readable public posts' : ' · coverage incomplete')
+                          : meta.analysis.profile.postLimit > 0 ? ` (limit ${meta.analysis.profile.postLimit})` : ' · post reading disabled'}
                       </div>
                     )}
                     {Array.isArray(meta.analysis.warnings) && meta.analysis.warnings.length > 0 && (
@@ -438,8 +478,9 @@ export default function App() {
           {/* RIGHT — controls + result */}
           <div className="panel">
             <h3><Clapperboard size={17} /> Video studio</h3>
-            <div className="mode-badge">{useHybrid ? 'Hybrid GPU pipeline' : 'Browser Canvas renderer'}</div>
-            {hybridApiEnabled && (
+            <div className="mode-badge">{vercelServerlessEnabled ? 'Vercel CPU Daemon + FFmpeg' : useHybrid ? 'Hybrid GPU pipeline' : 'Browser Canvas renderer'}</div>
+            {profileIncomplete && <div className="warning">This public profile has incomplete coverage. Resume analysis pagination before generating its video.</div>}
+            {hybridApiEnabled && !vercelServerlessEnabled && (
               <>
                 <div className="ctrl-label">Render pipeline</div>
                 <div className="seg cols-2">
@@ -452,7 +493,9 @@ export default function App() {
                 </div>
               </>
             )}
-            {!useHybrid && <div className="field-hint">WebCodecs MP4 with a labeled Canvas/MediaRecorder compatibility fallback. Narration and music are mixed into the audio track.</div>}
+            {vercelServerlessEnabled
+              ? <div className="field-hint">The Daemon uses source images or designed placeholders, server-side Phonon CPU narration, optional music, burned-in captions, and FFmpeg H.264/AAC encoding. AI clips are not run on CPU.</div>
+              : !useHybrid && <div className="field-hint">WebCodecs MP4 with a labeled Canvas/MediaRecorder compatibility fallback. Narration and music are mixed into the audio track.</div>}
 
             <div className="ctrl-label">Template</div>
             <div className="seg">
@@ -519,7 +562,7 @@ export default function App() {
                   ))}
                 </select>
                 <div className="field-hint">
-                  {NARRATION_VOICES.find((option) => option.id === voice)?.description} · natural neural speech
+                  {NARRATION_VOICES.find((option) => option.id === voice)?.description} · {vercelServerlessEnabled ? 'server-side CPU narration' : 'natural neural speech'}
                 </div>
               </div>
             )}
@@ -536,11 +579,13 @@ export default function App() {
                   disabled={busy}
                   aria-label="Narration script"
                 />
-                <div className="field-hint">Edit the generated script or use the default. English on-device narration, optional music, and burned-in plus SRT captions are included. If the neural voice cannot download, the built-in compatibility voice is used.</div>
+                <div className="field-hint">{vercelServerlessEnabled
+                  ? 'Edit the generated script or use the default. The Vercel Daemon synthesizes this script server-side with the selected CPU voice, then adds optional music and burned-in plus SRT captions.'
+                  : 'Edit the generated script or use the default. English on-device narration, optional music, and burned-in plus SRT captions are included. If the neural voice cannot download, the built-in compatibility voice is used.'}</div>
               </>
             )}
 
-            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy}>
+            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy || profileIncomplete}>
               {phase === 'generating'
                 ? <><Loader2 size={18} className="spinner" /> Rendering video…</>
                 : <><Play size={18} /> Generate video</>}
@@ -598,14 +643,16 @@ export default function App() {
           <div className="how-card">
             <div className="num">2</div>
             <h4>Review the analysis</h4>
-            <p>See extracted key points and source coverage when available, then choose a template, aspect ratio, length, voice, and Browser-mode narration.</p>
+            <p>See extracted key points and source coverage when available, then choose a template, aspect ratio, length, voice, and narration.</p>
           </div>
           <div className="how-card">
             <div className="num">3</div>
             <h4>Render and download</h4>
-            <p>{useHybrid
-              ? 'The queued worker generates visuals and narration from the reviewed plan, then HyperFrames/FFmpeg assemble the final MP4.'
-              : 'The browser renderer uses deterministic WebCodecs MP4 when available, with an explicitly labeled Canvas/MediaRecorder fallback. Narration, music, burned-in captions, and SRT downloads stay in the same preview-to-download flow.'}</p>
+            <p>{vercelServerlessEnabled
+              ? 'The Vercel Daemon polls the render queue, synthesizes narration on the CPU, and uses FFmpeg to assemble source imagery or placeholders, music, captions, and the final MP4.'
+              : useHybrid
+                ? 'The queued worker generates visuals and narration from the reviewed plan, then HyperFrames/FFmpeg assemble the final MP4.'
+                : 'The browser renderer uses deterministic WebCodecs MP4 when available, with an explicitly labeled Canvas/MediaRecorder fallback. Narration, music, burned-in captions, and SRT downloads stay in the same preview-to-download flow.'}</p>
           </div>
         </section>
 
@@ -644,9 +691,11 @@ export default function App() {
           )}
         </section>
 
-        <footer>{useHybrid
-          ? 'URL2VIDEO — hybrid AI + motion-graphics pipeline. GPU rendering runs on your configured worker.'
-          : 'URL2VIDEO — narrated browser renderer with captions and downloadable audio-video MP4. Hybrid GPU rendering remains available when configured.'}</footer>
+        <footer>{vercelServerlessEnabled
+          ? 'URL2VIDEO — Vercel CPU Daemon + server-side narration + FFmpeg. Large MP4 and SRT artifacts are stored outside Function responses.'
+          : useHybrid
+            ? 'URL2VIDEO — hybrid AI + motion-graphics pipeline. GPU rendering runs on your configured worker.'
+            : 'URL2VIDEO — narrated browser renderer with captions and downloadable audio-video MP4. Hybrid GPU rendering remains available when configured.'}</footer>
       </div>
     </div>
   )

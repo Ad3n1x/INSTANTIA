@@ -67,7 +67,7 @@ jobs:
           download voice-maeve.safetensors 56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844
           download LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
-      - name: Store assets for same-origin browser loading
+      - name: Store shared browser and Daemon assets
         run: |
           set -euo pipefail
           mkdir -p public/phonon

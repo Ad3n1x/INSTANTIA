@@ -3,7 +3,7 @@ import type { LinkMeta, PageAnalysis } from './urlTools'
 export interface HybridJob {
   id: string
   kind?: 'render' | 'analysis'
-  status: 'queued' | 'processing' | 'completed' | 'failed' | 'canceled'
+  status: 'queued' | 'processing' | 'failed' | 'canceled' | 'completed'
   stage: string
   progress: number
   error?: string
@@ -15,6 +15,8 @@ export interface HybridJob {
   analysis?: PageAnalysis | null
   meta?: LinkMeta
   analysisJobId?: string | null
+  nextCursor?: string | null
+  warnings?: string[]
 }
 
 export interface HybridJobInput {
@@ -27,19 +29,23 @@ export interface HybridJobInput {
   music: boolean
   analysisJobId?: string | null
   includeProfile?: boolean
+  analysis?: PageAnalysis | null
+  script?: string | null
+  voice?: string
 }
 
 const rawBase = (import.meta.env.VITE_API_URL || '').trim()
 const sameOriginApi = rawBase === 'same-origin' || rawBase === '/'
 export const API_BASE_URL = sameOriginApi ? '' : rawBase.replace(/\/+$/, '')
 export const hybridApiEnabled = Boolean(rawBase)
+export const vercelServerlessEnabled = import.meta.env.VITE_VERCEL === '1'
 
 function apiUrl(path: string): string {
-  return sameOriginApi ? path : `${API_BASE_URL}${path}`
+  return sameOriginApi || vercelServerlessEnabled ? path : `${API_BASE_URL}${path}`
 }
 
 function requireApi() {
-  if (!hybridApiEnabled) throw new Error('Hybrid API is not configured')
+  if (!hybridApiEnabled && !vercelServerlessEnabled) throw new Error('API is not configured')
 }
 
 async function parseResponse(response: Response) {
@@ -58,7 +64,41 @@ export async function createHybridJob(input: HybridJobInput): Promise<HybridJob>
   return parseResponse(response) as Promise<HybridJob>
 }
 
-export async function createAnalysisJob(url: string, signal?: AbortSignal): Promise<HybridJob> {
+/** Vercel jobs always use the server-side CPU renderer, never the browser encoder. */
+export async function createVercelRenderJob(input: HybridJobInput): Promise<HybridJob> {
+  return createHybridJob({ ...input, aiClips: false })
+}
+
+export async function createAnalysisJob(
+  url: string,
+  signal?: AbortSignal,
+  onUpdate?: (job: HybridJob) => void,
+  resumeCursor: string | null = null,
+): Promise<HybridJob> {
+  if (vercelServerlessEnabled) {
+    let cursor: string | null = resumeCursor
+    const cursors = new Set<string>(resumeCursor ? [resumeCursor] : [])
+    while (true) {
+      if (signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError')
+      const response = await fetch(apiUrl('/api/analyze'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url, includeProfile: true, cursor }),
+        signal,
+      })
+      const job = await parseResponse(response) as HybridJob
+      onUpdate?.(job)
+      if (job.status === 'completed') {
+        if (!job.analysis) throw new Error('Analysis finished without readable content')
+        return job
+      }
+      if (!job.nextCursor || cursors.has(job.nextCursor)) {
+        throw new Error('Vercel analysis stopped before coverage was complete')
+      }
+      cursors.add(job.nextCursor)
+      cursor = job.nextCursor
+    }
+  }
   requireApi()
   const response = await fetch(apiUrl('/api/analyze'), {
     method: 'POST',
@@ -81,14 +121,19 @@ export async function cancelHybridJob(id: string): Promise<HybridJob> {
   return parseResponse(response) as Promise<HybridJob>
 }
 
+function absoluteOrApiUrl(value: string): string {
+  return /^https?:\/\//i.test(value) ? value : apiUrl(value)
+}
+
 export function hybridDownloadUrl(job: HybridJob): string | null {
-  if (job.outputUrl) return job.outputUrl
-  if (job.downloadUrl && hybridApiEnabled) return apiUrl(job.downloadUrl)
+  if (job.outputUrl) return absoluteOrApiUrl(job.outputUrl)
+  if (job.downloadUrl && (hybridApiEnabled || vercelServerlessEnabled)) return absoluteOrApiUrl(job.downloadUrl)
   return null
 }
 
 export function hybridCaptionsUrl(job: HybridJob): string | null {
-  if (job.captionsUrl && hybridApiEnabled) return apiUrl(job.captionsUrl)
+  if (!job.captionsUrl) return null
+  if (hybridApiEnabled || vercelServerlessEnabled) return absoluteOrApiUrl(job.captionsUrl)
   return null
 }
 
@@ -117,7 +162,7 @@ export async function waitForAnalysis(
   const deadline = Date.now() + 5 * 60 * 1000
   while (true) {
     if (signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError')
-    if (Date.now() > deadline) throw new Error('Page analysis timed out; showing basic metadata instead')
+    if (Date.now() > deadline) throw new Error('Analysis timed out; showing basic metadata instead')
     const job = await getHybridJob(id, signal)
     onUpdate(job)
     if (job.status === 'completed' && job.analysis) return job

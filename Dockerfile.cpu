@@ -1,0 +1,19 @@
+# Vercel builds this file with the repository root as the daemon context so the
+# pinned browser and server narration assets share public/phonon.
+FROM node:24-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY renderer/package.json renderer/package-lock.json ./
+RUN npm ci --omit=dev
+COPY renderer/ ./
+COPY public/phonon ./assets/phonon
+
+ENV FFMPEG_BIN=/usr/bin/ffmpeg \
+    FFMPEG_FONT_DIR=/usr/share/fonts/truetype/dejavu \
+    NODE_ENV=production
+
+CMD ["node", "daemon.js"]

@@ -1,4 +1,9 @@
-# Hybrid GPU worker
+# Legacy hybrid GPU worker
+
+> This worker is a local/legacy fallback, not the selected Vercel CPU path. The
+> production architecture is Vercel Functions + `renderer/daemon.js` + FFmpeg +
+> Vercel Queue/Blob; see the root README. Wan2.2 requires the Modal GPU recipe
+> below and is not run on a Vercel CPU Daemon.
 
 The worker is provider-agnostic. It polls the Node API over HTTP and can run in Docker, on a local GPU, or in the included Modal deployment.
 

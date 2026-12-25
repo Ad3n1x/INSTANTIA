@@ -22,7 +22,11 @@ export interface PageAnalysis {
     platform: string
     handle: string
     posts: Array<{ url: string; title: string; description: string }>
-    postLimit: number
+    postLimit: number | null
+    complete?: boolean
+    discoveredPosts?: number
+    failedPosts?: number
+    profilePagesRead?: number
   } | null
   sources?: Array<{ url: string; title: string }>
 }

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.cache
+**/node_modules
+**/dist
+dist
+dist-ssr
+.next
+.venv
+var
+**/__pycache__
+**/*.pyc
+.env
+.env.*
+!.env.example
+**/.vercel
