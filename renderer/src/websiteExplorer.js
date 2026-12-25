@@ -4,6 +4,8 @@ import { launchChromium } from './browserCapture.js'
 import { fetchPublicBuffer, resolvePublicUrl } from './safety.js'
 
 const MAX_RESOURCE_BYTES = 8 * 1024 * 1024
+const MAX_TOTAL_RESOURCE_BYTES = 48 * 1024 * 1024
+const MAX_RESOURCE_REQUESTS = 160
 const DEFAULTS = { maxPages: 6, maxDepth: 2, timeoutMs: 12_000, maxDurationMs: 55_000 }
 
 function checkAborted(signal) {
@@ -45,12 +47,15 @@ export async function explorePublicWebsite(inputUrl, {
   const initial = await resolvePublicUrl(inputUrl, { lookupFn })
   const startUrl = initial.parsed.toString()
   const allowed = new Set([initial.parsed.origin])
+  if (allowedOrigins != null && !Array.isArray(allowedOrigins)) throw new Error('Allowed origins must be an array')
   for (const value of allowedOrigins || []) allowed.add(safeOrigin(value))
   const limits = {
     maxPages: bounded(maxPages, DEFAULTS.maxPages, 1, 12),
     maxDepth: bounded(maxDepth, DEFAULTS.maxDepth, 0, 3),
     timeoutMs: bounded(timeoutMs, DEFAULTS.timeoutMs, 1_000, 20_000),
     maxDurationMs: bounded(maxDurationMs, DEFAULTS.maxDurationMs, 5_000, 60_000),
+    width: bounded(width, 1365, 480, 1920),
+    height: bounded(height, 900, 600, 1600),
   }
   const startedAt = now()
   await fs.mkdir(directory, { recursive: true })
@@ -60,10 +65,12 @@ export async function explorePublicWebsite(inputUrl, {
   const errors = []
   const visited = new Set()
   const queue = [{ url: startUrl, depth: 0 }]
+  let resourceRequests = 0
+  let totalResourceBytes = 0
 
   try {
     context = await browser.newContext({
-      viewport: { width, height }, deviceScaleFactor: 1,
+      viewport: { width: limits.width, height: limits.height }, deviceScaleFactor: 1,
       serviceWorkers: 'block', acceptDownloads: false, bypassCSP: false,
       userAgent: 'INSTANTIA-Authorized-Explorer/1.0',
     })
@@ -71,6 +78,8 @@ export async function explorePublicWebsite(inputUrl, {
     await context.route('**/*', async (route) => {
       const request = route.request()
       const requestUrl = request.url()
+      resourceRequests += 1
+      if (resourceRequests > MAX_RESOURCE_REQUESTS) return route.abort('blockedbyclient')
       if (!/^https?:\/\//i.test(requestUrl)) {
         if (/^(data|blob|about):/i.test(requestUrl)) return route.continue()
         return route.abort('blockedbyclient')
@@ -95,6 +104,8 @@ export async function explorePublicWebsite(inputUrl, {
           },
         })
         if (!allowed.has(new URL(result.finalUrl).origin)) throw new Error('Cross-origin redirect blocked')
+        totalResourceBytes += result.body.byteLength
+        if (totalResourceBytes > MAX_TOTAL_RESOURCE_BYTES) throw new Error('Exploration resource budget exceeded')
         await route.fulfill({
           status: 200,
           headers: { 'content-type': result.contentType || 'application/octet-stream' },
@@ -223,6 +234,7 @@ export async function explorePublicWebsite(inputUrl, {
     sourceUrl: startUrl, allowedOrigins: [...allowed], pages,
     pageCount: pages.length, visitedUrls: [...visited], errors, limits,
     durationMs: Math.max(0, now() - startedAt),
+    resourceRequests, totalResourceBytes,
     coverage: pages.length >= limits.maxPages ? 'page-limit-reached' : queue.length ? 'partial' : 'completed',
     safety: {
       authenticated: false, submittedForms: false, clickedDestructiveControls: false,
