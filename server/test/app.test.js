@@ -60,4 +60,18 @@ test('API supports the complete worker job lifecycle', async (t) => {
   const captionsResponse = await fetch(`${base}/api/jobs/${created.id}/captions`)
   assert.equal(captionsResponse.status, 200)
   assert.match(await captionsResponse.text(), /Hello/)
+
+  const secondResponse = await fetch(`${base}/api/jobs`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com', durationSec: 6 }),
+  })
+  const second = await secondResponse.json()
+  const cancelResponse = await fetch(`${base}/api/jobs/${second.id}/cancel`, { method: 'POST' })
+  assert.equal(cancelResponse.status, 200)
+  assert.equal((await cancelResponse.json()).status, 'canceled')
+  const lateUpdateResponse = await fetch(`${base}/api/worker/jobs/${second.id}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status: 'completed', outputPath }),
+  })
+  assert.equal((await lateUpdateResponse.json()).status, 'canceled')
 })

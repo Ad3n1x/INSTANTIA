@@ -41,9 +41,15 @@ export async function createHybridJob(input: HybridJobInput): Promise<HybridJob>
   return parseResponse(response) as Promise<HybridJob>
 }
 
-export async function getHybridJob(id: string): Promise<HybridJob> {
+export async function getHybridJob(id: string, signal?: AbortSignal): Promise<HybridJob> {
   if (!API_BASE_URL) throw new Error('Hybrid API is not configured')
-  const response = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}`)
+  const response = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}`, { signal })
+  return parseResponse(response) as Promise<HybridJob>
+}
+
+export async function cancelHybridJob(id: string): Promise<HybridJob> {
+  if (!API_BASE_URL) throw new Error('Hybrid API is not configured')
+  const response = await fetch(`${API_BASE_URL}/api/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
   return parseResponse(response) as Promise<HybridJob>
 }
 
@@ -65,7 +71,7 @@ export async function waitForHybridJob(
 ): Promise<HybridJob> {
   while (true) {
     if (signal?.aborted) throw new DOMException('Generation cancelled', 'AbortError')
-    const job = await getHybridJob(id)
+    const job = await getHybridJob(id, signal)
     onUpdate(job)
     if (job.status === 'completed') return job
     if (job.status === 'failed' || job.status === 'canceled') {

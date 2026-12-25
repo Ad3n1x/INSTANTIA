@@ -11,7 +11,7 @@ import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
 import {
-  API_BASE_URL, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForHybridJob,
+  API_BASE_URL, cancelHybridJob, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForHybridJob,
 } from './lib/api'
 import { defaultNarrationScript } from './lib/narration'
 
@@ -171,12 +171,14 @@ export default function App() {
     generationController.current?.abort()
     const controller = new AbortController()
     generationController.current = controller
+    let hybridJobId: string | null = null
     try {
       if (useHybrid) {
         const job = await createHybridJob({
           url: meta.url, template: templateId, aspect, durationSec: duration,
           aiClips, narration, music,
         })
+        hybridJobId = job.id
         setStage(job.stage)
         const result = await waitForHybridJob(job.id, (update) => {
           setProgress(update.progress)
@@ -214,6 +216,7 @@ export default function App() {
       }
     } catch (error) {
       if ((error as Error)?.name === 'AbortError') {
+        if (hybridJobId) await cancelHybridJob(hybridJobId).catch(() => {})
         setPhase('ready')
         return
       }
