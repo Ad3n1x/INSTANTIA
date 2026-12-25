@@ -21,10 +21,19 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Download model and voice assets
+      - name: Create voice release
         run: |
           set -euo pipefail
-          tag="phonon-voices-v1"
+          if ! gh release view phonon-voices-v1 >/dev/null 2>&1; then
+            gh release create phonon-voices-v1 \
+              --title "Natural Phonon voices" \
+              --notes "Pinned Apache-2.0 Phonon 31M English model and natural voice embeddings for URL2VIDEO."
+          fi
+          gh release view phonon-voices-v1 --json tagName,url
+
+      - name: Download and verify model and voice assets
+        run: |
+          set -euo pipefail
           # This public mirror contains unmodified Apache-2.0 Phonon files. The
           # hashes below pin the exact upstream model and voice embeddings.
           source_base="https://github.com/Zehlewi/phonon-voices/releases/download/v1"
@@ -49,10 +58,8 @@ jobs:
           download voice-maeve.safetensors 56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844
           download LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 
-          if ! gh release view "${tag}" >/dev/null 2>&1; then
-            gh release create "${tag}" \
-              --title "Natural Phonon voices" \
-              --notes "Pinned Apache-2.0 Phonon 31M English model and natural voice embeddings for URL2VIDEO."
-          fi
-          gh release upload "${tag}" "${directory}"/* --clobber
-          gh release view "${tag}" --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
+      - name: Upload voice assets
+        run: |
+          set -euo pipefail
+          gh release upload phonon-voices-v1 "${RUNNER_TEMP}/phonon-voices"/* --clobber
+          gh release view phonon-voices-v1 --json assets --jq '.assets[] | [.name, .size, .digest] | @tsv'
