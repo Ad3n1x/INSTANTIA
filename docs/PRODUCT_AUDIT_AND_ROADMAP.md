@@ -53,10 +53,10 @@ This document separates repository evidence from the target product vision. It i
 ## Incremental plan
 
 1. CI foundation: build and run existing Node/API/renderer and Python worker suites on pull requests.
-2. Explorer core: isolated Chromium, bounded same-origin page discovery, visible navigation, screenshots, page errors, and a structured map. The first implementation is in `renderer/src/websiteExplorer.js`; it explores public pages, records visible controls/forms without activating them, and permits only GET/HEAD browser requests. It is not yet wired to a user-facing job/API.
+2. Explorer core: implemented in `renderer/src/websiteExplorer.js` with isolated Chromium, bounded same-origin page discovery, viewport screenshots, page text/headings, visible controls/forms, image evidence, cancellation, and GET/HEAD-only browser requests. Redirects outside the explicit origin allowlist are rejected. It is not yet exposed through a user-facing job/API.
 3. Safe interactions: click non-destructive visible controls, open menus/tabs, record state changes, block form submission and destructive actions, and enforce domain/page/time/resource budgets.
 4. Explorer job lifecycle: queue, progress, cancellation, expiry, report storage and private artifact delivery using existing job/Daemon patterns.
-5. Intelligence and storyboard: source-linked facts and journeys become editable scene candidates and narration; unsupported claims are rejected.
+5. Intelligence and storyboard: initial deterministic evidence extraction is implemented in `renderer/src/websiteIntelligence.js`, with `buildPlanFromWebsiteExploration()` in `renderer/src/plan.js` adapting evidence into the existing storyboard generator. Audience claims remain explicitly unset unless evidence establishes them. Next, add a model-backed creative brief that treats page content as untrusted data and requires citations for every factual claim.
 6. Authorized test accounts: secure session bootstrap, user-mediated OTP, no credential persistence, and separate opt-in for authenticated capture.
 7. Video QA and rendering improvements: inspect outputs, flag defects, offer safe scene repair and optional GPU routing.
 8. Production hardening: atomic state, media proxy, monitoring, load/cost tests and deployment verification.
