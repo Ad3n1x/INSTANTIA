@@ -7,6 +7,19 @@ const ID_PATTERN = /^[A-Za-z0-9-]{1,100}$/
 const signedUrlCache = new Map()
 const SIGNED_URL_LIFETIME = 55 * 60 * 1000
 
+/**
+ * Function request tokens are request-scoped. Pass one explicitly when the
+ * SDK's request context is not available (for example, a Pages Router handler).
+ * Daemons and local development keep the SDK's environment/file discovery.
+ */
+function blobAuthOptions(oidcToken) {
+  if (!oidcToken) return {}
+  return {
+    oidcToken,
+    ...(process.env.BLOB_STORE_ID ? { storeId: process.env.BLOB_STORE_ID } : {}),
+  }
+}
+
 function assertId(id) {
   if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error('Invalid job id')
 }
@@ -33,20 +46,22 @@ function localRoot() {
  * Local development uses a directory outside the repository's tracked files.
  */
 export class VercelJobStore {
-  constructor({ localDir = localRoot(), blob = null, prefix = 'jobs', signToken = issueSignedToken, signUrl = presignUrl } = {}) {
+  constructor({ localDir = localRoot(), blob = null, prefix = 'jobs', signToken = issueSignedToken, signUrl = presignUrl, oidcToken, authOptions = blobAuthOptions(oidcToken) } = {}) {
     this.localDir = localDir ? path.resolve(localDir) : null
     this.blob = blob || { get: getBlob, put: putBlob }
     this.signToken = signToken
     this.signUrl = signUrl
     this.prefix = prefix
+    this.authOptions = authOptions
   }
 
   get mode() { return this.localDir ? 'file' : 'blob' }
 
   async init() {
     if (this.localDir) await fs.mkdir(this.localDir, { recursive: true })
-    else if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.VERCEL_OIDC_TOKEN
-      && !process.env.VERCEL_OIDC_TOKEN_FILE && !process.env.BLOB_STORE_ID) {
+    else if (!process.env.BLOB_READ_WRITE_TOKEN && !this.authOptions.token
+      && !process.env.VERCEL_OIDC_TOKEN && !process.env.VERCEL_OIDC_TOKEN_FILE
+      && !this.authOptions.oidcToken && !process.env.BLOB_STORE_ID && !this.authOptions.storeId) {
       throw new Error('Connect a Vercel Blob store and configure BLOB_READ_WRITE_TOKEN or BLOB_STORE_ID/OIDC before rendering')
     }
   }
@@ -68,7 +83,7 @@ export class VercelJobStore {
         throw error
       }
     }
-    const result = await this.blob.get(`${this.prefix}/${id}.json`, { access: 'private', useCache: false })
+    const result = await this.blob.get(`${this.prefix}/${id}.json`, { access: 'private', useCache: false, ...this.authOptions })
     if (!result || result.statusCode !== 200 || !result.stream) return null
     return JSON.parse(await new Response(result.stream).text())
   }
@@ -85,7 +100,7 @@ export class VercelJobStore {
     }
     await this.blob.put(`${this.prefix}/${job.id}.json`, Buffer.from(value), {
       access: 'private', contentType: 'application/json', addRandomSuffix: false,
-      allowOverwrite: true, cacheControlMaxAge: 60,
+      allowOverwrite: true, cacheControlMaxAge: 60, ...this.authOptions,
     })
     return job
   }
@@ -122,7 +137,7 @@ export class VercelJobStore {
     const contentType = kind === 'video' ? 'video/mp4' : 'application/x-subrip'
     await this.blob.put(`renders/${id}/${kind}.${extension}`, createReadStream(filePath), {
       access: 'private', contentType, addRandomSuffix: false, allowOverwrite: true,
-      multipart: true, cacheControlMaxAge: 86400,
+      multipart: true, cacheControlMaxAge: 86400, ...this.authOptions,
     })
     const url = `/api/jobs/${id}/${kind === 'video' ? 'download' : 'captions'}`
     return { url, downloadUrl: url, size: stat.size }
@@ -140,7 +155,7 @@ export class VercelJobStore {
     const cached = signedUrlCache.get(key)
     if (cached && cached.expiresAt > now + 60_000) return cached.url
     const validUntil = now + SIGNED_URL_LIFETIME
-    const token = await this.signToken({ pathname, operations: ['get'], validUntil: now + 60 * 60 * 1000 })
+    const token = await this.signToken({ pathname, operations: ['get'], validUntil: now + 60 * 60 * 1000, ...this.authOptions })
     const { presignedUrl } = await this.signUrl(token, {
       operation: 'get', pathname, access: 'private', validUntil, useCache: false,
     })

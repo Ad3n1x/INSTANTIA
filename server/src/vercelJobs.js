@@ -24,13 +24,22 @@ function queueRegion() {
   return process.env.QUEUE_REGION || 'iad1'
 }
 
-async function publish(queue, job) {
+export function createRenderQueue({ oidcToken, QueueClientClass = QueueClient } = {}) {
+  // Use the same unpinned queue scope as the Daemon. Pinning to the current
+  // deployment can strand a job when a production rollout replaces the worker.
+  // A Function request token is passed explicitly when the SDK cannot see the
+  // request context (notably with Pages Router handlers).
+  return new QueueClientClass({
+    region: queueRegion(), deploymentId: null,
+    ...(oidcToken ? { token: oidcToken } : {}),
+  })
+}
+
+async function publish(queue, job, oidcToken, queueFactory) {
   if (queue) return queue.send(RENDER_QUEUE_TOPIC, { jobId: job.id }, {
     idempotencyKey: job.id, retentionSeconds: 86_400,
   })
-  // Use the same unpinned queue scope as the Daemon. Pinning to the current
-  // deployment can strand a job when a production rollout replaces the worker.
-  const client = new QueueClient({ region: queueRegion(), deploymentId: null })
+  const client = queueFactory({ oidcToken })
   return client.send(RENDER_QUEUE_TOPIC, { jobId: job.id }, {
     idempotencyKey: job.id, retentionSeconds: 86_400,
   })
@@ -38,7 +47,8 @@ async function publish(queue, job) {
 
 /** Create a durable CPU render job and publish only its ID to the queue. */
 export async function createVercelRenderJob(body, {
-  store = createJobStore(), queue = null, analyze = analyzeVercel,
+  oidcToken, store = createJobStore({ oidcToken }), queue = null,
+  queueFactory = createRenderQueue, analyze = analyzeVercel,
 } = {}) {
   const input = parseCpuRenderInput(body)
   let analysis = input.analysis
@@ -65,10 +75,16 @@ export async function createVercelRenderJob(body, {
     plan: input.scenes ? { scenes: input.scenes, language: 'en', version: 3 } : null,
     analysisJobId: null, analysisOnly: false,
   }
-  await store.put(job)
   try {
-    await publish(queue, job)
+    await store.put(job)
   } catch (error) {
+    if (error && typeof error === 'object') error.vercelStage = 'storage'
+    throw error
+  }
+  try {
+    await publish(queue, job, oidcToken, queueFactory)
+  } catch (error) {
+    if (error && typeof error === 'object') error.vercelStage = 'queue'
     await store.update(job.id, { status: 'failed', stage: 'failed', error: 'The render queue could not be reached' })
     throw error
   }

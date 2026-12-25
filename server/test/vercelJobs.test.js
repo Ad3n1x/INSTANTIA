@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { VercelJobStore } from '../../renderer/src/store.js'
-import { cancelVercelJob, createVercelRenderJob, getVercelJob } from '../src/vercelJobs.js'
+import { cancelVercelJob, createRenderQueue, createVercelRenderJob, getVercelJob } from '../src/vercelJobs.js'
 
 const analysis = {
   sourceUrl: 'https://example.com/', title: 'Example', description: 'A public page',
@@ -17,6 +17,37 @@ async function fixture(t) {
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
   return new VercelJobStore({ localDir: directory })
 }
+
+test('queue client uses request OIDC authentication and unpinned regional scope', (t) => {
+  const previousRegion = process.env.QUEUE_REGION
+  process.env.QUEUE_REGION = 'iad1'
+  t.after(() => {
+    if (previousRegion === undefined) delete process.env.QUEUE_REGION
+    else process.env.QUEUE_REGION = previousRegion
+  })
+  let options
+  class FakeQueueClient {
+    constructor(value) { options = value }
+  }
+  createRenderQueue({ oidcToken: 'request-oidc-test', QueueClientClass: FakeQueueClient })
+  assert.deepEqual(options, {
+    region: 'iad1', deploymentId: null, token: 'request-oidc-test',
+  })
+})
+
+test('render creation passes the request token to the default queue factory', async (t) => {
+  const store = await fixture(t)
+  let receivedToken
+  await createVercelRenderJob({ url: 'https://example.com', analysis }, {
+    store,
+    oidcToken: 'request-oidc-test',
+    queueFactory: ({ oidcToken }) => {
+      receivedToken = oidcToken
+      return { send: async () => ({ messageId: 'message-request-oidc' }) }
+    },
+  })
+  assert.equal(receivedToken, 'request-oidc-test')
+})
 
 test('Vercel render creation publishes an ID and supports status and cancellation', async (t) => {
   const store = await fixture(t)

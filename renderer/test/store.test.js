@@ -29,6 +29,57 @@ test('a Daemon region selects durable Blob storage instead of ephemeral files', 
   assert.equal(createJobStore().mode, 'blob')
 })
 
+test('request OIDC credentials reach every Blob operation', async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'url2video-request-oidc-'))
+  const previousStoreId = process.env.BLOB_STORE_ID
+  const previousToken = process.env.BLOB_READ_WRITE_TOKEN
+  process.env.BLOB_STORE_ID = 'store_request_test'
+  delete process.env.BLOB_READ_WRITE_TOKEN
+  t.after(async () => {
+    if (previousStoreId === undefined) delete process.env.BLOB_STORE_ID
+    else process.env.BLOB_STORE_ID = previousStoreId
+    if (previousToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN
+    else process.env.BLOB_READ_WRITE_TOKEN = previousToken
+    await fs.rm(directory, { recursive: true, force: true })
+  })
+  const artifact = path.join(directory, 'video.mp4')
+  await fs.writeFile(artifact, 'test video bytes')
+  const calls = []
+  const store = new VercelJobStore({
+    localDir: null,
+    oidcToken: 'request-oidc-test',
+    blob: {
+      get: async (pathname, options) => {
+        calls.push({ method: 'get', pathname, options })
+        return null
+      },
+      put: async (pathname, body, options) => {
+        if (body && typeof body !== 'string' && !Buffer.isBuffer(body)) {
+          for await (const _chunk of body) { /* consume the upload stream */ }
+        }
+        calls.push({ method: 'put', pathname, options })
+        return {}
+      },
+    },
+    signToken: async (options) => {
+      calls.push({ method: 'signToken', options })
+      return { clientSigningToken: 'signing', delegationToken: 'delegation' }
+    },
+    signUrl: async () => ({ presignedUrl: 'https://signed.invalid/request-oidc' }),
+  })
+
+  await store.put({ id: 'request-oidc-job' })
+  await store.get('request-oidc-job')
+  await store.saveArtifact('request-oidc-job', 'video', artifact)
+  await store.signedUrl('request-oidc-job')
+
+  assert.deepEqual(calls.map((call) => call.method), ['put', 'get', 'put', 'signToken'])
+  for (const call of calls) {
+    assert.equal(call.options.oidcToken, 'request-oidc-test')
+    assert.equal(call.options.storeId, 'store_request_test')
+  }
+})
+
 test('private artifacts use scoped signed URLs and reuse them until expiry', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'url2video-store-test-'))
   t.after(() => fs.rm(directory, { recursive: true, force: true }))
