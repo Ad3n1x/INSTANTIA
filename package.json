@@ -1,12 +1,16 @@
 {
   "name": "url2video",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently -n web,api -c cyan,magenta \"npm run dev:web\" \"npm run dev:api\"",
+    "dev:web": "vite",
+    "dev:api": "npm run dev --prefix server",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "npm test --prefix server",
+    "test:worker": "python3 -m unittest discover -s worker -p 'test_*.py'"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -17,6 +21,7 @@
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
   },
