@@ -235,6 +235,15 @@ footer { text-align: center; color: var(--muted); font-size: 13px; margin-top: 7
 .toggle-row label { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; cursor: pointer; }
 .toggle-row input { accent-color: var(--accent); width: 16px; height: 16px; }
 
+.voice-picker { margin: 12px 0 16px; }
+.voice-picker select {
+  width: 100%; border: 1px solid var(--card-border); border-radius: 10px;
+  background: rgba(0, 0, 0, .22); color: var(--text); padding: 10px 12px;
+  font: 13px 'Inter', system-ui, sans-serif; outline: none; cursor: pointer;
+}
+.voice-picker select:focus { border-color: rgba(167, 139, 250, .7); }
+.voice-picker select:disabled { opacity: .6; cursor: wait; }
+
 .script-editor {
   width: 100%; resize: vertical; min-height: 104px;
   border: 1px solid var(--card-border); border-radius: 12px;

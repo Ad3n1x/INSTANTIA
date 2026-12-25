@@ -8,6 +8,7 @@ import {
   prepareAudio,
   type AudioProgress,
   type PreparedAudio,
+  type NarrationVoiceId,
 } from './narration'
 
 export type TemplateId = 'cinematic' | 'minimal' | 'bold' | 'news'
@@ -264,6 +265,7 @@ export interface GenerateOptions {
   script?: string
   narration?: boolean
   music?: boolean
+  voice?: NarrationVoiceId
   signal?: AbortSignal
   onProgress: (pct: number) => void
   onAudioProgress?: AudioProgress
@@ -510,7 +512,7 @@ async function recordFallback(options: FallbackRenderOptions): Promise<{ blob: B
 export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVideo> {
   const {
     meta, template, aspect, durationSec, onProgress,
-    narration = true, music = true, signal, onAudioProgress,
+    narration = true, music = true, voice = 'reuben', signal, onAudioProgress,
   } = opts
   const { w: W, h: H } = ASPECTS[aspect]
   const scenes = buildScenes(meta)
@@ -547,6 +549,7 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
           durationSec,
           narration,
           music,
+          voice,
           signal,
           onProgress: onAudioProgress,
         })

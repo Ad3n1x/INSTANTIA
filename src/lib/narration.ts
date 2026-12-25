@@ -11,11 +11,22 @@ export interface PreparedAudio {
   warning: string | null
 }
 
+export const NARRATION_VOICES = [
+  { id: 'reuben', name: 'Reuben', description: 'Confident British English' },
+  { id: 'easton', name: 'Easton', description: 'Crisp American English' },
+  { id: 'sterling', name: 'Sterling', description: 'Warm, energetic American English' },
+  { id: 'zoey', name: 'Zoey', description: 'Playful American English' },
+  { id: 'maeve', name: 'Maeve', description: 'Attentive British English' },
+] as const
+
+export type NarrationVoiceId = typeof NARRATION_VOICES[number]['id']
+
 interface PrepareAudioOptions {
   script: string
   durationSec: number
   narration: boolean
   music: boolean
+  voice?: NarrationVoiceId
   signal?: AbortSignal
   onProgress?: AudioProgress
 }
@@ -172,6 +183,25 @@ function errorMessage(error: unknown): string {
 type PhononInstance = import('phonon-tts').PhononTTS
 let phononPromise: Promise<PhononInstance> | null = null
 
+// Apache-2.0 Phonon 31M English assets published by the verified workflow in
+// .github/workflows/fetch-phonon-voices.yml. Every source file is SHA-256 checked
+// before it is uploaded to this release.
+const PHONON_ASSET_BASE = 'https://github.com/Ad3n1x/INSTANTIA/releases/download/phonon-voices-v1'
+const phononAsset = (file: string) => `${PHONON_ASSET_BASE}/${file}`
+
+function phononModel(): import('phonon-tts').ModelSpec {
+  return {
+    weights: { q8: phononAsset('model.q8.gguf') },
+    tokenizer: phononAsset('tokenizer.json'),
+    config: phononAsset('config.json'),
+    voices: Object.fromEntries(NARRATION_VOICES.map((voice) => [
+      voice.id,
+      phononAsset(`voice-${voice.id}.safetensors`),
+    ])),
+    defaultVoice: 'reuben',
+  }
+}
+
 async function getPhonon(onProgress?: AudioProgress): Promise<PhononInstance> {
   if (!phononPromise) {
     phononPromise = import('phonon-tts')
@@ -180,6 +210,8 @@ async function getPhonon(onProgress?: AudioProgress): Promise<PhononInstance> {
         quant: 'q8',
         device: 'cpu',
         threads: 1,
+        model: phononModel(),
+        voices: NARRATION_VOICES.map((voice) => voice.id),
         onProgress: ({ loaded, total }) => {
           if (total && total > 0) {
             onProgress?.('loading_voice', Math.min(95, (loaded / total) * 100))
@@ -250,6 +282,7 @@ export async function prepareAudio({
   durationSec,
   narration,
   music,
+  voice = 'reuben',
   signal,
   onProgress,
 }: PrepareAudioOptions): Promise<PreparedAudio> {
@@ -262,7 +295,7 @@ export async function prepareAudio({
       const tts = await getPhonon(onProgress)
       if (signal?.aborted) throw abortError()
       onProgress?.('synthesizing_narration', 5)
-      const pcm = await tts.synth(cleanText(script), { signal })
+      const pcm = await tts.synth(cleanText(script), { signal, voice })
       if (isAbort(null, signal)) throw abortError()
       const fitted = fitNarration(pcm, durationSec)
       narrationPcm = fitted.pcm

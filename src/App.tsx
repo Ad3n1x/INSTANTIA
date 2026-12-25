@@ -13,7 +13,7 @@ import {
 import {
   API_BASE_URL, cancelHybridJob, createHybridJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, waitForHybridJob,
 } from './lib/api'
-import { defaultNarrationScript } from './lib/narration'
+import { defaultNarrationScript, NARRATION_VOICES, type NarrationVoiceId } from './lib/narration'
 
 const EXAMPLES = [
   { label: 'YouTube video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
@@ -75,6 +75,7 @@ export default function App() {
   const [aiClips, setAiClips] = useState(true)
   const [narration, setNarration] = useState(true)
   const [music, setMusic] = useState(true)
+  const [voice, setVoice] = useState<NarrationVoiceId>('reuben')
   const [script, setScript] = useState('')
   const [scriptDirty, setScriptDirty] = useState(false)
   const [renderMode, setRenderMode] = useState<'hybrid' | 'browser'>(hybridApiEnabled ? 'hybrid' : 'browser')
@@ -194,6 +195,7 @@ export default function App() {
           script: scriptDirty ? script : undefined,
           narration,
           music,
+          voice,
           signal: controller.signal,
           onProgress: setProgress,
           onAudioProgress: (audioStage, audioProgress) => {
@@ -418,6 +420,25 @@ export default function App() {
               <label><input type="checkbox" checked={narration} onChange={(e) => setNarration(e.target.checked)} disabled={busy} /> Narration</label>
               <label><input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} disabled={busy} /> Music</label>
             </div>
+
+            {narration && !useHybrid && (
+              <div className="voice-picker">
+                <div className="ctrl-label">Narration voice</div>
+                <select
+                  value={voice}
+                  onChange={(event) => setVoice(event.target.value as NarrationVoiceId)}
+                  disabled={busy}
+                  aria-label="Narration voice"
+                >
+                  {NARRATION_VOICES.map((option) => (
+                    <option key={option.id} value={option.id}>{option.name}</option>
+                  ))}
+                </select>
+                <div className="field-hint">
+                  {NARRATION_VOICES.find((option) => option.id === voice)?.description} · natural neural speech
+                </div>
+              </div>
+            )}
 
             {!useHybrid && meta && (
               <>
