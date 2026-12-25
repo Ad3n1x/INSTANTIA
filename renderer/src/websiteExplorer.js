@@ -167,13 +167,18 @@ export async function explorePublicWebsite(inputUrl, {
               required: Boolean(field.required),
             })),
           }))
+          const images = [...document.images].filter((image) => visible(image) && image.complete)
+            .map((image) => ({ src: image.currentSrc || image.src, alt: clean(image.alt).slice(0, 180) }))
+            .filter((image) => {
+              try { return new URL(image.src).origin === location.origin } catch { return false }
+            }).slice(0, 30)
           return {
             url: location.href, title: clean(document.title).slice(0, 300),
             description: clean(document.querySelector('meta[name="description"]')?.content).slice(0, 500),
             headings: [...document.querySelectorAll('h1,h2,h3')].filter(visible)
               .map((item) => clean(item.innerText).slice(0, 220)).filter(Boolean).slice(0, 60),
             text: clean(document.body?.innerText).slice(0, maxTextChars),
-            links, controls, forms,
+            links, controls, forms, images,
           }
         }, { maxTextChars: 8_000, maxLinks: 40 })
 
@@ -184,7 +189,7 @@ export async function explorePublicWebsite(inputUrl, {
           index: pages.length, depth: next.depth, url: currentUrl,
           title: observed.title, description: observed.description,
           headings: observed.headings, text: observed.text,
-          links: observed.links, controls: observed.controls, forms: observed.forms,
+          links: observed.links, controls: observed.controls, forms: observed.forms, images: observed.images,
           screenshotPath, errors: pageErrors,
         })
         for (const message of pageErrors) errors.push({ type: 'page', url: currentUrl, message })
