@@ -1,4 +1,5 @@
 import type { LinkMeta, PageAnalysis } from './urlTools'
+import type { Scene } from './videoEngine'
 
 export interface HybridJob {
   id: string
@@ -32,6 +33,8 @@ export interface HybridJobInput {
   analysis?: PageAnalysis | null
   script?: string | null
   voice?: string
+  scenes?: Scene[]
+  browserCapture?: boolean
 }
 
 const rawBase = (import.meta.env.VITE_API_URL || '').trim()

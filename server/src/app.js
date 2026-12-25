@@ -21,18 +21,13 @@ function publicAnalysis(analysis) {
 
 function publicJob(job) {
   if (!job) return null
-  const { outputPath, captionsPath, analysis, ...safe } = job
+  const { outputPath, captionsPath, analysis, claimToken, claimedAtMs, ...safe } = job
   return {
     ...safe,
     analysis: publicAnalysis(analysis),
     downloadUrl: job.status === 'completed' && job.kind !== 'analysis' ? `/api/jobs/${job.id}/download` : null,
     captionsUrl: job.status === 'completed' && job.kind !== 'analysis' && captionsPath ? `/api/jobs/${job.id}/captions` : null,
   }
-}
-
-function workerAuthorized(req) {
-  if (!config.workerToken) return true
-  return req.get('x-worker-token') === config.workerToken
 }
 
 function safeArtifactPath(artifactDir, outputPath) {
@@ -58,11 +53,24 @@ export function createApp({
   store = new JobStore(config.redisUrl),
   metadataFetcher = fetchMeta,
   artifactDir = config.artifactDir,
+  workerToken = config.workerToken,
+  requireWorkerAuth = config.requireWorkerAuth,
   logger = console,
 } = {}) {
   const app = express()
+  const workerAuthorized = (req) => {
+    if (!workerToken) return !requireWorkerAuth
+    return req.get('x-worker-token') === workerToken
+  }
+  const workerAuthRequired = (res) => {
+    if (workerToken || !requireWorkerAuth) return false
+    res.status(503).json({ error: 'WORKER_TOKEN must be configured before workers can claim jobs' })
+    return true
+  }
   app.disable('x-powered-by')
-  app.use(cors({ origin: config.webOrigin || true }))
+  // Same-origin browser calls need no CORS header. Cross-origin deployments
+  // must explicitly set WEB_ORIGIN instead of silently allowing every site.
+  app.use(cors({ origin: config.webOrigin || false }))
   app.use(express.json({ limit: '32kb' }))
 
   async function enqueueJob({ kind = 'render', url, options, meta, analysis = null, analysisJobId = null, plan = null }) {
@@ -116,7 +124,9 @@ export function createApp({
     } else {
       meta = await metadataFetcher(input.url)
     }
-    const plan = buildPlan(meta, input.options, analysis)
+    const plan = input.scenes
+      ? { scenes: input.scenes, language: 'en', version: 3 }
+      : buildPlan(meta, input.options, analysis)
     const job = await enqueueJob({
       kind: 'render', url: input.url, options: input.options, meta, analysis,
       analysisJobId: input.analysisJobId, plan,
@@ -172,24 +182,55 @@ export function createApp({
 
   // The worker polls this endpoint. Redis makes claiming safe across API replicas.
   app.post('/api/worker/claim', asyncRoute(async (req, res) => {
+    if (workerAuthRequired(res)) return
     if (!workerAuthorized(req)) return res.status(401).json({ error: 'Unauthorized worker' })
     const job = await store.claim()
     if (!job) return res.status(204).end()
+    // The claim token is returned only to the authenticated worker, never to
+    // the public job status endpoint.
     res.json(job)
   }))
 
-  app.post('/api/worker/jobs/:id', asyncRoute(async (req, res) => {
+  async function workerUpdate(req, res, retry = false) {
+    if (workerAuthRequired(res)) return
     if (!workerAuthorized(req)) return res.status(401).json({ error: 'Unauthorized worker' })
+    const id = req.params.id
+    const current = await store.get(id)
+    if (!current) return res.status(404).json({ error: 'Job not found' })
+    const claimToken = req.get('x-worker-claim') || ''
+    if (workerToken && current.claimToken && !claimToken) {
+      return res.status(409).json({ error: 'A valid worker claim token is required' })
+    }
+    if (claimToken && current.claimToken && current.claimToken !== claimToken) {
+      return res.status(409).json({ error: 'This worker no longer owns the job claim' })
+    }
+    if (claimToken && current.status !== 'processing') {
+      const terminal = ['completed', 'failed', 'canceled'].includes(current.status)
+      if ((retry && !terminal) || (!retry && !(terminal && req.body?.status === current.status))) {
+        return res.status(409).json({ error: 'The job claim is no longer active' })
+      }
+    }
+    if (retry) {
+      const updated = await store.retry(id, req.body?.error || 'Render failed; retrying', { claimToken })
+      if (!updated) return res.status(404).json({ error: 'Job not found' })
+      return res.json(publicJob(updated))
+    }
     const allowed = [
       'status', 'stage', 'progress', 'error', 'outputPath', 'outputUrl', 'captionsPath',
       'size', 'mimeType', 'analysis', 'meta', 'plan',
     ]
     const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([key]) => allowed.includes(key)))
+    if (patch.status && !['processing', 'completed', 'failed', 'canceled'].includes(patch.status)) {
+      return res.status(400).json({ error: 'Invalid worker job status' })
+    }
     if (patch.progress !== undefined) patch.progress = Math.max(0, Math.min(100, Number(patch.progress) || 0))
-    const updated = await store.update(req.params.id, patch)
+    const updated = await store.update(id, patch, { claimToken })
     if (!updated) return res.status(404).json({ error: 'Job not found' })
     res.json(publicJob(updated))
-  }))
+  }
+
+  app.post('/api/worker/jobs/:id', asyncRoute(async (req, res) => workerUpdate(req, res)))
+  app.post('/api/worker/jobs/:id/retry', asyncRoute(async (req, res) => workerUpdate(req, res, true)))
 
   app.use((error, req, res, next) => {
     if (error instanceof ValidationError) return res.status(400).json({ error: error.message })

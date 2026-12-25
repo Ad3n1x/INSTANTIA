@@ -2,6 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
 import { fetchPublicImage } from './safety.js'
+import { capturePublicPage } from './browserCapture.js'
 import { abortError } from './speech.js'
 
 const PALETTES = {
@@ -75,18 +76,35 @@ async function sourceImage(url, baseUrl) {
 
 /** Render source imagery or a designed placeholder for every storyboard scene. */
 export async function prepareScenes(plan, meta, analysis, directory, {
-  template = 'cinematic', signal, onProgress,
+  template = 'cinematic', signal, onProgress, browserCapture = false, captureUrl = null,
 } = {}) {
   await fs.mkdir(directory, { recursive: true })
   const warnings = []
   const paths = []
   const baseUrl = meta.url || analysis?.sourceUrl
+  let capturedPath = null
+  if (browserCapture && (captureUrl || baseUrl)) {
+    try {
+      const capture = await capturePublicPage(captureUrl || baseUrl, {
+        width: plan.scenes[0].width, height: plan.scenes[0].height,
+        directory, signal,
+      })
+      capturedPath = capture.path
+    } catch (error) {
+      if (signal?.aborted) throw abortError()
+      warnings.push(`Browser capture was unavailable (${error instanceof Error ? error.message : 'unknown error'}); source imagery or placeholders were used instead.`)
+    }
+  }
   for (let index = 0; index < plan.scenes.length; index += 1) {
     if (signal?.aborted) throw abortError()
     const scene = plan.scenes[index]
     const { width, height } = scene
     const imageUrl = scene.image || meta.image || analysis?.images?.[0] || null
-    let image = await sourceImage(imageUrl, baseUrl)
+    let image = null
+    if (index === 0 && capturedPath) {
+      try { image = await fs.readFile(capturedPath) } catch { capturedPath = null }
+    }
+    if (!image) image = await sourceImage(imageUrl, baseUrl)
     if (imageUrl && !image) warnings.push(`Could not read source image for scene ${index + 1}; a placeholder was used.`)
     let background
     if (image) {

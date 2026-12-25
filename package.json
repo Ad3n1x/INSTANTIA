@@ -16,11 +16,11 @@
   "dependencies": {
     "@vercel/blob": "^3.0.1",
     "@vercel/queue": "^0.12.1",
-    "cheerio": "^1.0.0",
     "espeak-ng": "^1.0.2",
     "ipaddr.js": "^2.2.0",
     "lucide-react": "^0.469.0",
     "mediabunny": "^1.66.8",
+    "node-html-parser": "^9.0.23",
     "phonon-tts": "^0.10.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -36,5 +36,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "minimatch": "11.0.23"
   }
 }

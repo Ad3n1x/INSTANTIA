@@ -1,7 +1,6 @@
-import { load } from 'cheerio'
-import { lookup } from 'node:dns/promises'
-import ipaddr from 'ipaddr.js'
+import { parse } from 'node-html-parser'
 import { ValidationError } from './validation.js'
+import { fetchPublicBuffer, resolvePublicUrl } from './publicFetch.js'
 
 export const MAX_HTML_BYTES = 2 * 1024 * 1024
 export const MAX_TEXT_CHARS = 12_000
@@ -46,37 +45,35 @@ function absoluteHttpUrl(value, baseUrl) {
   }
 }
 
-function metaContent($, names) {
+function metaContent(root, names) {
   const accepted = new Set(names)
   let value = ''
-  $('meta').each((_, element) => {
-    const item = $(element)
-    const key = (item.attr('property') || item.attr('name') || '').toLowerCase()
-    if (!value && accepted.has(key)) value = item.attr('content') || ''
-  })
+  for (const element of root.querySelectorAll('meta')) {
+    const key = (element.getAttribute('property') || element.getAttribute('name') || '').toLowerCase()
+    if (!value && accepted.has(key)) value = element.getAttribute('content') || ''
+  }
   return cleanText(value)
 }
 
 export function extractPage(html, baseUrl) {
-  const $ = load(html)
-  $(SKIP_SELECTOR).remove()
-  const paragraphs = unique($('p, li').map((_, element) => $(element).text()).get(), 40)
-  const headings = unique($('h1, h2, h3, h4, h5, h6').map((_, element) => $(element).text()).get(), 12)
-  const title = cleanText($('title').first().text()) || metaContent($, ['og:title'])
-  const description = metaContent($, ['description', 'og:description', 'twitter:description'])
-  const ogImage = metaContent($, ['og:image'])
+  const root = parse(html)
+  root.querySelectorAll(SKIP_SELECTOR).forEach((element) => element.remove())
+  const paragraphs = unique(root.querySelectorAll('p, li').map((element) => element.text), 40)
+  const headings = unique(root.querySelectorAll('h1, h2, h3, h4, h5, h6').map((element) => element.text), 12)
+  const title = cleanText(root.querySelector('title')?.text || '') || metaContent(root, ['og:title'])
+  const description = metaContent(root, ['description', 'og:description', 'twitter:description'])
+  const ogImage = metaContent(root, ['og:image'])
   const images = unique([
     absoluteHttpUrl(ogImage, baseUrl),
-    ...$('img').map((_, element) => absoluteHttpUrl($(element).attr('src') || '', baseUrl)).get(),
+    ...root.querySelectorAll('img').map((element) => absoluteHttpUrl(element.getAttribute('src') || '', baseUrl)),
   ].filter(Boolean), 8)
-  const links = $('a[href], link[href]').map((_, element) => {
-    const item = $(element)
-    const url = absoluteHttpUrl(item.attr('href') || '', baseUrl)
+  const links = root.querySelectorAll('a[href], link[href]').map((element) => {
+    const url = absoluteHttpUrl(element.getAttribute('href') || '', baseUrl)
     if (!url) return null
-    const aria = item.attr('aria-label') || ''
-    const rel = `${item.attr('rel') || ''} ${/next/i.test(aria) ? 'next' : ''}`.trim()
-    return { url, text: cleanText(item.text()) || url, rel }
-  }).get().filter(Boolean)
+    const aria = element.getAttribute('aria-label') || ''
+    const rel = `${element.getAttribute('rel') || ''} ${/next/i.test(aria) ? 'next' : ''}`.trim()
+    return { url, text: cleanText(element.text) || url, rel }
+  }).filter(Boolean)
   const byUrl = new Map()
   for (const link of links) {
     const previous = byUrl.get(link.url)
@@ -91,8 +88,8 @@ export function extractPage(html, baseUrl) {
     images,
     links: allLinks.slice(0, 250),
     linksTruncated: allLinks.length > 250,
-    text: cleanText($('body').text() || $.root().text()).slice(0, MAX_TEXT_CHARS),
-    profileMeta: metaContent($, ['og:type']).toLowerCase() === 'profile',
+    text: cleanText(root.querySelector('body')?.text || root.text).slice(0, MAX_TEXT_CHARS),
+    profileMeta: metaContent(root, ['og:type']).toLowerCase() === 'profile',
   }
 }
 
@@ -201,82 +198,23 @@ export function keyPoints(page, extraPages = []) {
   return points
 }
 
-function publicAddress(address) {
+export async function validatePublicUrl(value, options = {}) {
   try {
-    let parsed = ipaddr.parse(address.split('%')[0])
-    if (parsed.kind() === 'ipv6' && parsed.isIPv4MappedAddress()) parsed = parsed.toIPv4Address()
-    return parsed.range() === 'unicast'
-  } catch {
-    return false
+    return (await resolvePublicUrl(value, options)).parsed
+  } catch (error) {
+    if (error instanceof ValidationError) throw error
+    throw new ValidationError(error instanceof Error ? error.message : 'Invalid public URL')
   }
 }
 
-export async function validatePublicUrl(value) {
-  let parsed
-  try { parsed = new URL(value) } catch { throw new ValidationError('Enter a valid URL') }
-  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname || parsed.username || parsed.password) {
-    throw new ValidationError('Only public HTTP(S) URLs without credentials are allowed')
-  }
-  const hostname = parsed.hostname.replace(/^\[|\]$/g, '')
-  if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
-    throw new ValidationError('Private network page URLs are not allowed')
-  }
-  if (ipaddr.isValid(hostname)) {
-    if (!publicAddress(hostname)) throw new ValidationError('Private network page URLs are not allowed')
-    return parsed
-  }
-  let addresses
-  try { addresses = await lookup(hostname, { all: true, verbatim: true }) } catch {
-    throw new ValidationError('Page host could not be resolved')
-  }
-  if (!addresses.length || addresses.some(({ address }) => !publicAddress(address))) {
-    throw new ValidationError('Private network page URLs are not allowed')
-  }
-  return parsed
-}
-
-export async function fetchPublicHtml(url, { maxBytes = MAX_HTML_BYTES, timeoutMs = 10_000 } = {}) {
-  let current = url
-  for (let redirect = 0; redirect < 5; redirect += 1) {
-    await validatePublicUrl(current)
-    const response = await fetch(current, {
-      redirect: 'manual',
-      headers: { 'user-agent': 'URL2VIDEO-vercel-reader/1.1', accept: 'text/html,application/xhtml+xml' },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location')
-      if (!location) throw new Error('Page redirect did not include a location')
-      await response.body?.cancel()
-      current = new URL(location, current).toString()
-      continue
-    }
-    if (!response.ok) throw new Error(`Page returned ${response.status}`)
-    const contentType = (response.headers.get('content-type') || '').toLowerCase()
-    if (contentType && !contentType.startsWith('text/html') && !contentType.startsWith('application/xhtml+xml')) {
-      throw new Error(`Unexpected page content type: ${contentType}`)
-    }
-    if (!response.body) throw new Error('Page response had no body')
-    const reader = response.body.getReader()
-    const chunks = []
-    let total = 0
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        total += value.byteLength
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => {})
-          throw new Error('Page HTML is too large')
-        }
-        chunks.push(Buffer.from(value))
-      }
-    } finally {
-      reader.releaseLock()
-    }
-    return { finalUrl: current, html: new TextDecoder().decode(Buffer.concat(chunks)) }
-  }
-  throw new Error('Too many page redirects')
+export async function fetchPublicHtml(url, {
+  maxBytes = MAX_HTML_BYTES, timeoutMs = 10_000, lookupFn, request,
+} = {}) {
+  const result = await fetchPublicBuffer(url, {
+    maxBytes, timeoutMs, lookupFn, request,
+    headers: { 'user-agent': 'URL2VIDEO-vercel-reader/1.1', accept: 'text/html,application/xhtml+xml' },
+  })
+  return { finalUrl: result.finalUrl, html: new TextDecoder().decode(result.body) }
 }
 
 export async function readPublicPage(url, options = {}) {

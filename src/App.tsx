@@ -14,6 +14,10 @@ import {
   API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForHybridJob,
 } from './lib/api'
 import { defaultNarrationScript, NARRATION_VOICES, type NarrationVoiceId } from './lib/narration'
+import {
+  addScene, createStoryboard, moveScene, removeScene, resizeStoryboard,
+  setSceneDuration, storyboardDuration, type EditableScene,
+} from './lib/storyboard'
 
 const EXAMPLES = [
   { label: 'YouTube video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
@@ -97,8 +101,11 @@ export default function App() {
   const [voice, setVoice] = useState<NarrationVoiceId>('reuben')
   const [script, setScript] = useState('')
   const [scriptDirty, setScriptDirty] = useState(false)
+  const [storyboard, setStoryboard] = useState<EditableScene[]>([])
+  const [browserCapture, setBrowserCapture] = useState(false)
   const [renderMode, setRenderMode] = useState<'hybrid' | 'browser'>(hybridApiEnabled && !vercelServerlessEnabled ? 'hybrid' : 'browser')
   const [audioWarning, setAudioWarning] = useState<string | null>(null)
+  const [compositor, setCompositor] = useState<'webgl' | 'canvas' | null>(null)
   const [progress, setProgress] = useState(0)
   const [videoUrl, setVideoUrl] = useState<string | null>(null)
   const [videoSize, setVideoSize] = useState(0)
@@ -118,6 +125,8 @@ export default function App() {
   const profileIncomplete = Boolean(meta?.analysis?.profile && (
     vercelServerlessEnabled ? meta.analysis.profile.complete !== true : meta.analysis.profile.complete === false
   ))
+  const storyboardTotal = storyboardDuration(storyboard)
+  const timelineMismatch = storyboard.length > 0 && storyboardTotal !== duration
 
   useEffect(() => {
     try { localStorage.setItem(LS_KEY, JSON.stringify(history.slice(0, 24))) } catch { /* ignore */ }
@@ -156,6 +165,7 @@ export default function App() {
     setStage('queued')
     setVideoUrl(null)
     setCaptionsUrl(null)
+    setCompositor(null)
     try {
       let m: LinkMeta
       if (hybridApiEnabled || vercelServerlessEnabled) {
@@ -200,6 +210,7 @@ export default function App() {
       }
       if (controller.signal.aborted || analysisController.current !== controller) return
       setMeta(m)
+      setStoryboard(createStoryboard(m, duration))
       setScript('')
       setScriptDirty(false)
       setAudioWarning(null)
@@ -213,7 +224,7 @@ export default function App() {
       if (analysisController.current === controller) analysisController.current = null
       if (queuedAnalysisId && analysisJobRef.current === queuedAnalysisId) analysisJobRef.current = null
     }
-  }, [])
+  }, [duration])
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -226,6 +237,7 @@ export default function App() {
     format: 'mp4' | 'webm',
     captions: string | null = null,
     warning: string | null = null,
+    selectedCompositor: 'webgl' | 'canvas' | null = null,
   ) => {
     if (!meta) return
     setVideoUrl(url)
@@ -233,6 +245,7 @@ export default function App() {
     setOutputFormat(format)
     setCaptionsUrl(captions)
     setAudioWarning(warning)
+    setCompositor(selectedCompositor)
     setPhase('done')
     setHistory((h) => [
       {
@@ -243,8 +256,14 @@ export default function App() {
     ])
   }
 
+  const updateStoryboardScene = (index: number, patch: Partial<EditableScene>) => {
+    setStoryboard((current) => current.map((scene, sceneIndex) => (
+      sceneIndex === index ? { ...scene, ...patch } : scene
+    )))
+  }
+
   const onGenerate = async () => {
-    if (!meta || phase === 'generating' || profileIncomplete) return
+    if (!meta || phase === 'generating' || profileIncomplete || timelineMismatch) return
     setError('')
     setPhase('generating')
     setProgress(0)
@@ -252,6 +271,7 @@ export default function App() {
     setVideoUrl(null)
     setCaptionsUrl(null)
     setAudioWarning(null)
+    setCompositor(null)
     generationController.current?.abort()
     const controller = new AbortController()
     generationController.current = controller
@@ -265,6 +285,8 @@ export default function App() {
           analysis: vercelServerlessEnabled ? meta.analysis : undefined,
           script: vercelServerlessEnabled ? (scriptDirty ? script : visibleScript) : undefined,
           voice,
+          scenes: storyboard,
+          browserCapture: vercelServerlessEnabled ? browserCapture : false,
         }
         const job = vercelServerlessEnabled
           ? await createVercelRenderJob(jobInput)
@@ -286,6 +308,7 @@ export default function App() {
           narration,
           music,
           voice,
+          scenes: storyboard,
           signal: controller.signal,
           onProgress: setProgress,
           onAudioProgress: (audioStage, audioProgress) => {
@@ -303,7 +326,8 @@ export default function App() {
           result.blob.size,
           result.format,
           captions,
-          result.warning,
+          [result.warning, result.compositor === 'canvas' ? 'WebGL compositing was unavailable; Canvas 2D fallback was used.' : null].filter(Boolean).join(' ') || null,
+          result.compositor,
         )
       }
     } catch (error) {
@@ -417,7 +441,7 @@ export default function App() {
             {!meta ? (
               <div className="empty-state">
                 <MousePointerClick size={40} />
-                <p>Paste a public URL above and hit <b>Analyze</b>.<br />{hybridApiEnabled ? 'A worker will read the page, extract key points, and check public profile coverage.' : 'We’ll pull its title, description, thumbnail and a live screenshot.'}</p>
+                <p>Paste a public URL above and hit <b>Analyze</b>.<br />{vercelServerlessEnabled || hybridApiEnabled ? 'A worker will read the page, extract key points, and check public profile coverage.' : 'Connect the API for page analysis; basic link metadata works offline.'}</p>
               </div>
             ) : (
               <>
@@ -478,7 +502,7 @@ export default function App() {
           {/* RIGHT — controls + result */}
           <div className="panel">
             <h3><Clapperboard size={17} /> Video studio</h3>
-            <div className="mode-badge">{vercelServerlessEnabled ? 'Vercel CPU Daemon + FFmpeg' : useHybrid ? 'Hybrid GPU pipeline' : 'Browser Canvas renderer'}</div>
+            <div className="mode-badge">{vercelServerlessEnabled ? 'Vercel CPU Daemon + FFmpeg' : useHybrid ? 'Hybrid GPU pipeline' : 'Browser renderer · WebGL / Canvas'}</div>
             {profileIncomplete && <div className="warning">This public profile has incomplete coverage. Resume analysis pagination before generating its video.</div>}
             {hybridApiEnabled && !vercelServerlessEnabled && (
               <>
@@ -488,14 +512,14 @@ export default function App() {
                     Hybrid GPU<small>Remote AI + MP4</small>
                   </button>
                   <button className={`seg-btn ${!useHybrid ? 'active' : ''}`} onClick={() => setRenderMode('browser')} disabled={busy}>
-                    Browser<small>Canvas + local audio</small>
+                    Browser<small>WebGL / Canvas + local audio</small>
                   </button>
                 </div>
               </>
             )}
             {vercelServerlessEnabled
-              ? <div className="field-hint">The Daemon uses source images or designed placeholders, server-side Phonon CPU narration, optional music, burned-in captions, and FFmpeg H.264/AAC encoding. AI clips are not run on CPU.</div>
-              : !useHybrid && <div className="field-hint">WebCodecs MP4 with a labeled Canvas/MediaRecorder compatibility fallback. Narration and music are mixed into the audio track.</div>}
+              ? <div className="field-hint">The Daemon uses source images, optional routed Chromium capture, or designed placeholders, with bounded CPU camera movement, server-side Phonon CPU narration, optional music, burned-in captions, and FFmpeg H.264/AAC encoding. AI clips are not run on CPU.</div>
+              : !useHybrid && <div className="field-hint">WebCodecs MP4 with WebGL camera compositing when available and an explicitly labeled Canvas 2D/MediaRecorder fallback. Narration and music are mixed into the audio track.</div>}
 
             <div className="ctrl-label">Template</div>
             <div className="seg">
@@ -532,8 +556,12 @@ export default function App() {
             <div className="dur-row">
               <Clock size={16} style={{ color: 'var(--muted)' }} />
               <input
-                type="range" min={6} max={60} step={1} value={duration}
-                onChange={(e) => setDuration(Number(e.target.value))}
+                type="range" min={Math.max(6, storyboard.length)} max={60} step={1} value={duration}
+                onChange={(e) => {
+                  const value = Number(e.target.value)
+                  setDuration(value)
+                  setStoryboard((current) => resizeStoryboard(current, value))
+                }}
                 disabled={busy}
               />
               <output>{duration}s</output>
@@ -546,6 +574,9 @@ export default function App() {
               )}
               <label><input type="checkbox" checked={narration} onChange={(e) => setNarration(e.target.checked)} disabled={busy} /> Narration</label>
               <label><input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} disabled={busy} /> Music</label>
+              {vercelServerlessEnabled && (
+                <label><input type="checkbox" checked={browserCapture} onChange={(e) => setBrowserCapture(e.target.checked)} disabled={busy} /> Chromium capture</label>
+              )}
             </div>
 
             {narration && !useHybrid && (
@@ -585,7 +616,60 @@ export default function App() {
               </>
             )}
 
-            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy || profileIncomplete}>
+            {meta && storyboard.length > 0 && (
+              <div className="storyboard-editor">
+                <div className="ctrl-label storyboard-title">
+                  <span>Storyboard & timeline</span>
+                  <output>{storyboardTotal}s total</output>
+                </div>
+                {storyboard.map((scene, index) => (
+                  <div className="scene-editor" key={scene.id}>
+                    <div className="scene-editor-head">
+                      <strong>{index + 1}. {scene.type}</strong>
+                      <div className="scene-editor-actions">
+                        <button type="button" aria-label={`Move scene ${index + 1} up`} disabled={busy || index === 0} onClick={() => setStoryboard((current) => moveScene(current, index, -1))}>↑</button>
+                        <button type="button" aria-label={`Move scene ${index + 1} down`} disabled={busy || index === storyboard.length - 1} onClick={() => setStoryboard((current) => moveScene(current, index, 1))}>↓</button>
+                        <button type="button" aria-label={`Remove scene ${index + 1}`} disabled={busy || storyboard.length === 1} onClick={() => setStoryboard((current) => removeScene(current, index))}>Remove</button>
+                      </div>
+                    </div>
+                    <input
+                      className="scene-title-input" aria-label={`Scene ${index + 1} title`}
+                      value={scene.title || ''} disabled={busy}
+                      onChange={(event) => updateStoryboardScene(index, { title: event.target.value })}
+                      placeholder="Scene title"
+                    />
+                    <textarea
+                      className="scene-body-input" aria-label={`Scene ${index + 1} body`}
+                      value={scene.body || ''} disabled={busy} rows={2}
+                      onChange={(event) => updateStoryboardScene(index, { body: event.target.value, narration: event.target.value })}
+                      placeholder="Scene description or narration"
+                    />
+                    <div className="scene-editor-bottom">
+                      <label>Seconds
+                        <input
+                          type="number" min={1} max={duration} step={1} value={scene.duration}
+                          disabled={busy} aria-label={`Scene ${index + 1} duration`}
+                          onChange={(event) => setStoryboard((current) => setSceneDuration(current, index, Number(event.target.value)))}
+                        />
+                      </label>
+                      <input
+                        className="scene-image-input" aria-label={`Scene ${index + 1} image URL`}
+                        value={scene.image || ''} disabled={busy} placeholder="Image URL (optional)"
+                        onChange={(event) => updateStoryboardScene(index, { image: event.target.value || null })}
+                      />
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button" className="btn-ghost add-scene-btn" disabled={busy || storyboard.length >= 12 || storyboardTotal <= storyboard.length}
+                  onClick={() => setStoryboard((current) => addScene(current))}
+                >+ Add scene</button>
+                <div className="field-hint">Edit the story and timing before rendering. Durations are balanced automatically and must total {duration}s.</div>
+                {timelineMismatch && <div className="warning">Scene durations total {storyboardTotal}s. Match the duration slider to the timeline or adjust the scene timings before generating.</div>}
+              </div>
+            )}
+
+            <button className="btn-primary generate-btn" onClick={onGenerate} disabled={!meta || busy || profileIncomplete || timelineMismatch || storyboard.length === 0}>
               {phase === 'generating'
                 ? <><Loader2 size={18} className="spinner" /> Rendering video…</>
                 : <><Play size={18} /> Generate video</>}
@@ -619,6 +703,7 @@ export default function App() {
                     setVideoUrl(null)
                     setCaptionsUrl(null)
                     setAudioWarning(null)
+                    setCompositor(null)
                     setPhase('ready')
                   }}>
                     Make another
@@ -627,6 +712,7 @@ export default function App() {
                 <div className="progress-text" style={{ textAlign: 'left', marginTop: 10 }}>
                   {template.name} · {aspect} · {duration}s · {(videoSize / 1024 / 1024).toFixed(2)} MB
                   <br />{narration ? 'Narration' : 'No narration'} · {music ? 'Music' : 'No music'} · SRT captions
+                  {compositor && <><br />{compositor === 'webgl' ? 'WebGL camera compositing' : 'Canvas 2D compositing fallback'}</>}
                 </div>
               </div>
             )}
@@ -652,7 +738,7 @@ export default function App() {
               ? 'The Vercel Daemon polls the render queue, synthesizes narration on the CPU, and uses FFmpeg to assemble source imagery or placeholders, music, captions, and the final MP4.'
               : useHybrid
                 ? 'The queued worker generates visuals and narration from the reviewed plan, then HyperFrames/FFmpeg assemble the final MP4.'
-                : 'The browser renderer uses deterministic WebCodecs MP4 when available, with an explicitly labeled Canvas/MediaRecorder fallback. Narration, music, burned-in captions, and SRT downloads stay in the same preview-to-download flow.'}</p>
+                : 'The browser renderer uses deterministic WebCodecs MP4 when available, WebGL camera compositing when supported, and an explicitly labeled Canvas 2D/MediaRecorder fallback. Narration, music, editable storyboards, burned-in captions, and SRT downloads stay in the same preview-to-download flow.'}</p>
           </div>
         </section>
 

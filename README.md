@@ -20,7 +20,8 @@ React / Vite frontend
         v
 Vercel Daemon (renderer/)
         |
-        +-- source images or designed placeholders (no GPU AI clips)
+        +-- source images, optional routed Chromium capture, or labeled placeholders
+        +-- bounded CPU camera movement; no GPU AI clips on this path
         +-- server-side Phonon 31m CPU narration (five voices)
         +-- music mixing, burned-in captions, FFmpeg H.264/AAC
         |
@@ -32,16 +33,24 @@ The frontend uses this path when `VITE_VERCEL=1`. It sends relative `/api` URLs,
 
 ### Public pages and profiles
 
-The reader accepts ordinary public HTTP(S) pages and supported public Instagram, TikTok, and YouTube profiles. It extracts headings, paragraphs, metadata, images, source links, and a bounded set of public posts. It does not execute page JavaScript, log in, or access private/login-only content. Profile pagination uses a validated cursor and explicit coverage states such as `public-profile-complete` and `public-profile-incomplete`; incomplete profiles cannot be rendered as though the whole profile had been read. Raw page text is not returned to the browser. Redirects, credentials, private IP addresses, oversized HTML, and URLs outside the requested profile are rejected.
+The reader accepts ordinary public HTTP(S) pages and supported public Instagram, TikTok, and YouTube profiles. It extracts headings, paragraphs, metadata, images, source links, and a bounded set of public posts. It does not execute page JavaScript during HTML analysis, log in, or access private/login-only content. Profile pagination uses a validated cursor and explicit coverage states such as `public-profile-complete` and `public-profile-incomplete`; incomplete profiles cannot be rendered as though the whole profile had been read. Raw page text is not returned to the browser. Redirects, credentials, private IP addresses, oversized HTML, and URLs outside the requested profile are rejected.
+
+Public HTML and image fetches resolve DNS once, reject every non-public answer, and connect only to those validated addresses; every redirect is validated again. Server metadata and analysis use this pinned reader rather than a third-party URL-fetching service. The browser uses the configured API for rich metadata and otherwise keeps a basic offline link preview. The optional `browserCapture` render option uses Playwright/Chromium for a real screenshot. Its HTTP(S) requests are routed through the same bounded pinned fetcher, WebSockets are closed, and unrouted browser DNS is disabled. Capture does not make JavaScript-only profile analysis complete: coverage warnings still apply. If Chromium cannot launch, the render explicitly warns and uses source imagery or placeholders instead.
 
 The API supports resuming an analysis by passing the previous response's `nextCursor` as `cursor` with the same URL. The browser client follows cursors automatically during a normal analysis and retains the last cursor in the same browser session; a failed or interrupted analysis can be resumed by clicking Analyze again. Coverage warnings are shown in the studio and must be addressed before profile rendering is enabled.
+
+### Editable storyboards and camera compositing
+
+The Studio exposes scene titles, body/narration text, optional image URLs, reordering, add/remove, and per-scene seconds. The backend accepts at most 12 scenes, server-assigns dimensions from the selected aspect ratio, and requires integer durations totaling the selected video length. Both the Express/Redis worker and Vercel CPU renderer consume the validated plan; the browser renderer uses the same per-scene timings.
+
+The CPU FFmpeg path applies a bounded zoom/pan camera move to static captures and source images. Browser mode uses WebGL for camera composition and vignette when a WebGL context is available, while retaining the Canvas 2D rasterizer as the source of text and imagery. A Canvas/MediaRecorder fallback is labeled in the result; WebGL may itself use a software implementation and is not represented as WebGPU or guaranteed hardware acceleration. WebGPU compositing is not claimed by this implementation.
 
 ## Vercel setup
 
 1. Deploy the root Vite app to Vercel with `VITE_VERCEL=1` and same-origin API URLs.
 2. Create a **private** Vercel Blob store and connect it to the project. On Vercel the SDK can use OIDC automatically; outside Vercel set `BLOB_READ_WRITE_TOKEN` (and, when using OIDC explicitly, `BLOB_STORE_ID`). Do not commit either value.
 3. Create the Queue topic `url2video-render` in region `iad1` (or set `QUEUE_REGION` consistently for both producer and Daemon). Set `RENDER_QUEUE_TOPIC` and `RENDER_QUEUE_GROUP` if different names are needed. Both clients explicitly use an unpinned deployment scope so jobs remain consumable across production rollouts.
-4. Deploy a **production** or custom environment. The included `vercel.json` declares one `cpu_renderer` Daemon in `iad1`, using the repository-root Docker context and `Dockerfile.cpu`, 2 GiB memory, and a port-8080 `/health` probe. The image copies the pinned `public/phonon` assets to `/app/assets/phonon`. Hobby currently permits 1 GiB or 2 GiB Daemon instances; a continuously running 2 GiB instance also consumes the documented monthly Provisioned Memory quota.
+4. Deploy a **production** or custom environment. The included `vercel.json` declares one `cpu_renderer` Daemon in `iad1`, using the repository-root Docker context and `Dockerfile.cpu`, 2 GiB memory, and a port-8080 `/health` probe. The image copies the pinned `public/phonon` assets to `/app/assets/phonon` and installs Chromium plus its Linux runtime libraries. Chromium capture is opt-in and may require increasing the Daemon to 4 GiB or more; review the memory and cost implications before enabling it. Hobby currently permits 1 GiB or 2 GiB Daemon instances; a continuously running 2 GiB instance also consumes the documented monthly Provisioned Memory quota.
 5. Verify `/api/health`, then submit a render and poll its status. The Daemon stores progress in Blob and acknowledges queue deliveries only after processing. Long renders are not expected to fit in one standard Function invocation.
 
 Daemons do not support Preview deployments, inbound HTTP/TCP traffic, persistent local storage, autoscaling, or `vercel dev` in the current beta. Use production/custom environments for live Daemon testing and run the image locally for development. Large MP4 and SRT files are stored in Blob, not returned as JSON Function responses. Downloads use short-lived, pathname-scoped signed URLs; the app routes do not expose store credentials.
@@ -61,7 +70,12 @@ The real tests produce and decode an H.264/AAC MP4, check SRT captions, and synt
 
 ## Browser fallback
 
-The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve in the studio for natural neural narration. A clearly labeled Canvas/MediaRecorder compatibility path is used when WebCodecs is unavailable; some Chromium builds need a smaller canvas for that path. A self-contained eSpeak-NG voice is used and labeled when neural narration is unavailable.
+The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text and storyboard timings, burned-in captions, and SRT downloads. Choose Reuben, Easton, Sterling, Zoey, or Maeve in the studio for natural neural narration. WebGL camera compositing is used when available; a clearly labeled Canvas 2D/MediaRecorder compatibility path is used when WebCodecs or WebGL is unavailable, and some Chromium builds need a smaller canvas for that path. A self-contained eSpeak-NG voice is used and labeled when neural narration is unavailable.
+
+### Production boundaries
+
+- Vercel Blob job updates are read-modify-write operations, not an atomic cross-process compare-and-swap. Multi-writer cancellation/progress fencing requires shared atomic state such as Redis or an equivalent conditional-write design.
+- Browser previews and the browser encoder load external image URLs directly. Route untrusted imagery through a bounded DNS-pinned media proxy before treating the browser path as SSRF-safe; the server-side page, image, and Chromium fetchers already use pinned transports.
 
 The pinned model and voice files live in `public/phonon`. Vite serves that directory as `/phonon`, and the Daemon reads the same files from its container at `/app/assets/phonon`; the assets are not duplicated. If neural narration is unavailable in the browser, the compatibility voice is labeled. Cross-origin websites cannot always be captured by a browser.
 
@@ -69,7 +83,8 @@ The pinned model and voice files live in `public/phonon`. Vite serves that direc
 
 - [Phonon 31m](https://huggingface.co/gradium/phonon-31m-en) — Apache-2.0 English narration, loaded through `phonon-tts` (MIT OR Apache-2.0).
 - [Sharp](https://github.com/lovell/sharp) — server-side image decoding and SVG/raster visual assets.
-- [FFmpeg](https://ffmpeg.org/) — H.264/AAC encoding, transitions, captions, and audio mixing.
+- [FFmpeg](https://ffmpeg.org/) — H.264/AAC encoding, CPU camera movement, captions, and audio mixing.
+- [Playwright](https://playwright.dev/) and [Chromium](https://www.chromium.org/) — optional real public-page screenshots with pinned request routing.
 - [eSpeak-NG](https://github.com/espeak-ng/espeak-ng) — offline browser compatibility narration (GPL-3.0-or-later).
 - [Modal](https://modal.com/docs), [ComfyUI](https://github.com/Comfy-Org/ComfyUI), [Diffusers](https://github.com/huggingface/diffusers), and [Wan2.2](https://github.com/Wan-Video/Wan2.2) — legacy optional GPU image/video pipeline. Wan2.2 requires the Modal A100-80GB configuration; it is not run on Vercel CPU Daemons.
 - [HyperFrames](https://github.com/heygen-com/hyperframes) and [Piper](https://github.com/OHF-Voice/piper1-gpl) — legacy browser/worker motion-graphics and narration options.
@@ -78,7 +93,7 @@ Modal model weights and neural voice files are intentionally not committed to th
 
 ## Local development
 
-Requirements: Node.js 20+ (the Daemon image uses Node 24), Python 3.11+ for the legacy worker, and FFmpeg for remote/local encoding. The browser renderer requires a current browser with WebAssembly SIMD and module workers for neural narration, Canvas, Web Audio, and either WebCodecs or MediaRecorder for video.
+Requirements: Node.js 22.17+ (the Daemon image uses Node 24), Python 3.11+ for the legacy worker, and FFmpeg for remote/local encoding. Chromium capture additionally needs the Linux libraries installed by `Dockerfile.cpu`, or an existing `CHROMIUM_EXECUTABLE_PATH`. The browser renderer requires a current browser with WebAssembly SIMD and module workers for neural narration, Canvas, Web Audio, and either WebCodecs or MediaRecorder for video; WebGL is optional and has a labeled Canvas fallback.
 
 ```bash
 npm install
@@ -115,7 +130,7 @@ The Modal recipe requests an A100-80GB and mounts a persistent Modal Volume. It 
 | `GET` | `/api/jobs/:id/captions` | Download the SRT captions (signed redirect on Vercel) |
 | `GET` | `/api/health` | API, storage, renderer, and queue health |
 
-The legacy `/api/worker/claim` and `/api/worker/jobs/:id` routes belong only to the Redis/worker deployment. The Vercel Daemon instead polls `url2video-render` directly.
+The legacy `/api/worker/claim`, `/api/worker/jobs/:id`, and `/api/worker/jobs/:id/retry` routes belong only to the authenticated Redis/worker deployment. Claims use ownership tokens and stale-claim recovery; public job responses omit those tokens. The Vercel Daemon instead polls `url2video-render` directly.
 
 ## Tests
 
@@ -130,4 +145,6 @@ RUN_PHONON_TESTS=1 npm test --prefix renderer
 .venv/bin/python -m py_compile worker/*.py
 ```
 
-The tests cover validation, storyboard timing, job lifecycle, cancellation, command construction, captions, placeholder assets, cursor safety, real MP4/audio decoding, and all five narration voices. Mocked crawler tests and local renders are not evidence of a live Vercel Queue/Blob/Daemon deployment or of access to a real social profile; those require the production services and a publicly reachable target.
+The tests cover validation, edited storyboard timing, atomic claim recovery and retry limits, worker authentication/fencing, DNS pinning, command construction, captions, placeholder assets, cursor safety, real Chromium screenshots, WebGL pixel readback, real MP4/audio decoding with camera movement, and narration voices when their assets are enabled. Mocked crawler tests and local renders are not evidence of a live Vercel Queue/Blob/Daemon deployment, live Redis integration, GPU inference, or access to a real social profile; those require the production services and a publicly reachable target.
+
+For a local FFmpeg binary, set `FFMPEG_BIN` to an executable (the test suite does not download one). Chromium tests use the npm-packaged runtime and skip explicitly if the host lacks its Linux libraries; the CPU Docker image installs them. No deployment is performed by the test suite.

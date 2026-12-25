@@ -16,7 +16,9 @@ The worker is provider-agnostic. It polls the Node API over HTTP and can run in 
 5. Synthesize narration with Piper and write SRT captions.
 6. Render an HTML/GSAP/CSS composition with HyperFrames when configured, then encode a final H.264/AAC MP4 with FFmpeg.
 
-The public reader uses only HTTP(S), rejects credentials and private/loopback/link-local destinations, follows at most four redirects, and limits HTML to 2 MB. Supported social profile pages can include at most five visible public post links. JavaScript-only, private, paywalled, and blocked content is reported as unavailable rather than inferred. See `page_reader.py` and `plan.py` for the deterministic extraction and storyboard rules.
+The public reader uses only HTTP(S), rejects credentials and non-public destinations, follows at most five redirects, and limits HTML to 2 MB. DNS answers are validated and the connection is pinned to those addresses, including after redirects. Supported social profile pages can include at most five visible public post links. JavaScript-only, private, paywalled, and blocked content is reported as unavailable rather than inferred. See `page_reader.py` and `plan.py` for the deterministic extraction and storyboard rules.
+
+Worker claims are atomic and recoverable. `WORKER_TOKEN` authenticates the worker, and each claim returns a short-lived ownership token that the worker sends on updates and retries. Stale claims are requeued after `JOB_PROCESSING_TIMEOUT_MS` (default 30 minutes); failed deliveries are retried up to `JOB_MAX_ATTEMPTS` (default 3). Production containers require the token. Set `WEB_ORIGIN` explicitly for a cross-origin frontend rather than relying on allow-all CORS.
 
 Long scenes are split into Wan's approximately five-second A14B segments. When an input image is available, the last generated frame conditions the next segment. Text-only scenes use the Wan2.2 T2V pipeline. The final assembler trims and loops segments to the storyboard duration.
 

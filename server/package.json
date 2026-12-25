@@ -11,6 +11,8 @@
   "dependencies": {
     "cors": "^2.8.5",
     "express": "^4.21.2",
-    "ioredis": "^5.4.2"
+    "ioredis": "^5.4.2",
+    "ipaddr.js": "^2.2.0",
+    "node-html-parser": "^9.0.23"
   }
 }

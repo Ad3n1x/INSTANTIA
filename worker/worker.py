@@ -32,10 +32,9 @@ def main():
             traceback.print_exc()
             if current_job is not None:
                 try:
-                    pipeline.update(
-                        current_job['id'], status='failed', stage='failed',
-                        error=str(error)[:1000],
-                    )
+                    # The API requeues transient failures and marks the job
+                    # failed only after JOB_MAX_ATTEMPTS deliveries.
+                    pipeline.retry(current_job['id'], str(error))
                 except Exception:
                     traceback.print_exc()
             current_job = None

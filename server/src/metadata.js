@@ -1,3 +1,6 @@
+import { readPublicPage } from './pageReader.js'
+import { ValidationError } from './validation.js'
+
 function fallbackTitle(url) {
   try {
     const parsed = new URL(url)
@@ -57,7 +60,7 @@ export function metadataFromAnalysis(url, analysis = {}) {
   }
 }
 
-export async function fetchMeta(url) {
+export async function fetchMeta(url, { readPage = readPublicPage } = {}) {
   const parsed = new URL(url)
   const youtube = youtubeId(url)
   const [kind, kindLabel] = linkType(url, youtube)
@@ -73,25 +76,25 @@ export async function fetchMeta(url) {
     youtubeId: youtube,
     favicon: null,
   }
+  // Use the same bounded, DNS-pinned reader as analysis for every target,
+  // including direct video files (whose content type is rejected after the
+  // public-address check). Never delegate an arbitrary target URL to a
+  // third-party metadata or screenshot service.
   try {
-    const response = await fetch(`https://api.microlink.io?url=${encodeURIComponent(url)}&meta=true`, {
-      signal: AbortSignal.timeout(10_000),
-      headers: { accept: 'application/json' },
-    })
-    if (!response.ok) return base
-    const json = await response.json()
-    const data = json?.data
-    if (!data) return base
+    const { page } = await readPage(url)
+    const images = Array.isArray(page.images) ? page.images : []
     return {
       ...base,
-      title: data.title || base.title,
-      description: data.description || '',
-      image: data.image?.url || base.image,
-      favicon: data.logo?.url || null,
-      hostname: data.publisher || base.hostname,
-      screenshot: `https://api.microlink.io?url=${encodeURIComponent(url)}&screenshot=true&embed=screenshot.url`,
+      title: page.title || base.title,
+      description: page.description || '',
+      image: images[0] || base.image,
     }
-  } catch {
+  } catch (error) {
+    // Network/DNS outages retain the useful offline metadata fallback. Invalid
+    // or non-public destinations must remain explicit client errors instead.
+    if (error instanceof ValidationError || error?.code === 'ERR_PUBLIC_URL') {
+      throw error instanceof ValidationError ? error : new ValidationError(error.message)
+    }
     return base
   }
 }

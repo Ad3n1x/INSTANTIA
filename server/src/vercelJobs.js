@@ -62,6 +62,7 @@ export async function createVercelRenderJob(body, {
     id: randomUUID(), kind: 'render', status: 'queued', stage: 'queued', progress: 0,
     createdAt: now, updatedAt: now, url: input.url, options: input.options,
     meta, analysis, script: input.script, voice: input.voice,
+    plan: input.scenes ? { scenes: input.scenes, language: 'en', version: 3 } : null,
     analysisJobId: null, analysisOnly: false,
   }
   await store.put(job)

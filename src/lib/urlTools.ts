@@ -116,8 +116,9 @@ function fallbackTitle(url: string): string {
 }
 
 /**
- * Fetch rich metadata for any URL via Microlink (free, no key).
- * Falls back gracefully when the network or API is unavailable.
+ * Fetch metadata through the configured same-origin/API endpoint.
+ * Without that secured backend, retain basic link metadata rather than sending
+ * an arbitrary target URL to a third-party metadata or screenshot service.
  */
 export async function fetchMeta(url: string, apiBaseUrl = ''): Promise<LinkMeta> {
   const { kind, label } = detectKind(url)
@@ -153,29 +154,6 @@ export async function fetchMeta(url: string, apiBaseUrl = ''): Promise<LinkMeta>
     } catch {
       // The direct metadata request below remains available if the API is down.
     }
-  }
-
-  try {
-    const api = `https://api.microlink.io?url=${encodeURIComponent(url)}&screenshot=true&meta=true&embed=screenshot.url`
-    // Metadata call (JSON)
-    const metaRes = await fetch(`https://api.microlink.io?url=${encodeURIComponent(url)}&meta=true`, {
-      signal: AbortSignal.timeout(8000),
-    })
-    if (metaRes.ok) {
-      const json = await metaRes.json()
-      const d = json?.data
-      if (d) {
-        if (d.title) base.title = d.title
-        if (d.description) base.description = d.description
-        if (d.image?.url) base.image = d.image.url
-        if (d.logo?.url) base.favicon = d.logo.url
-        if (d.publisher) base.hostname = d.publisher
-      }
-    }
-    // Screenshot URL (embed mode returns the image directly)
-    base.screenshot = api
-  } catch {
-    // Offline / blocked — base fallback is still enough to make a video
   }
 
   return base
