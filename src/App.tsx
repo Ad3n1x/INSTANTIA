@@ -11,7 +11,7 @@ import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
 } from './lib/videoEngine'
 import {
-  API_BASE_URL, cancelExplorerJob, cancelHybridJob, createAnalysisJob, createExplorerJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForExplorerJob, waitForHybridJob,
+  API_BASE_URL, apiUrl, cancelExplorerJob, cancelHybridJob, createAnalysisJob, createExplorerJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForExplorerJob, waitForHybridJob,
 } from './lib/api'
 import { explorerLinkMeta, explorerSceneCount, explorerStoryboard, type ExplorerJob } from './lib/explorer'
 import ExplorerPanel from './components/ExplorerPanel'
@@ -49,6 +49,10 @@ interface HistoryItem {
 }
 
 const LS_KEY = 'url2video-history'
+
+function mediaUrl(value: string): string {
+  return /^https?:\/\//i.test(value) ? value : apiUrl(value)
+}
 
 function loadHistory(): HistoryItem[] {
   try {
@@ -100,6 +104,7 @@ export default function App() {
   const [input, setInput] = useState('')
   const [meta, setMeta] = useState<LinkMeta | null>(null)
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
+  const [analysisReceiptId, setAnalysisReceiptId] = useState<string | null>(null)
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null)
   const [explorerJob, setExplorerJob] = useState<ExplorerJob | null>(null)
   const [explorerError, setExplorerError] = useState('')
@@ -143,6 +148,8 @@ export default function App() {
   const speechApiAvailable = hybridApiEnabled || vercelServerlessEnabled
   const useHybrid = hybridApiEnabled && !vercelServerlessEnabled && renderMode === 'hybrid'
   const visibleScript = meta && !scriptDirty ? defaultNarrationScript(meta, duration) : script
+  const previewFallbackImage = meta?.screenshot ? mediaUrl(meta.screenshot) : null
+  const previewImage = meta?.image || previewFallbackImage
   const profileIncomplete = Boolean(meta?.analysis?.profile && (
     vercelServerlessEnabled ? meta.analysis.profile.complete !== true : meta.analysis.profile.complete === false
   ))
@@ -213,6 +220,7 @@ export default function App() {
     setError('')
     setAnalysisNotice(null)
     setAnalysisJobId(null)
+    setAnalysisReceiptId(null)
     setPhase('loading-meta')
     setProgress(0)
     setStage('queued')
@@ -223,16 +231,20 @@ export default function App() {
       let m: LinkMeta
       if (hybridApiEnabled || vercelServerlessEnabled) {
         try {
-          const resumeCursor = vercelServerlessEnabled ? savedAnalysisCursor(url) : null
+          const isVercelAnalysis = vercelServerlessEnabled
+          const resumeCursor = isVercelAnalysis ? savedAnalysisCursor(url) : null
           const queued = await createAnalysisJob(url, controller.signal, (update) => {
             setStage(update.stage)
             setProgress(update.progress)
-            if (vercelServerlessEnabled) saveAnalysisCursor(url, update.nextCursor || null)
+            if (isVercelAnalysis) saveAnalysisCursor(url, update.nextCursor || null)
           }, resumeCursor)
-          queuedAnalysisId = queued.id
-          analysisJobRef.current = queued.id
+          queuedAnalysisId = isVercelAnalysis ? null : queued.id
+          analysisJobRef.current = queuedAnalysisId
           setStage(queued.stage)
           setProgress(queued.progress)
+          if (isVercelAnalysis && queued.status !== 'completed') {
+            throw new Error('Vercel analysis did not finish; analyze the page again')
+          }
           const result = queued.status === 'completed'
             ? queued
             : await waitForAnalysis(queued.id, (update) => {
@@ -241,10 +253,11 @@ export default function App() {
             }, controller.signal)
           if (!result.meta) throw new Error('The analysis did not include link metadata')
           m = { ...result.meta, url, analysis: result.analysis }
-          if (vercelServerlessEnabled && result.analysis?.profile && result.analysis.profile.complete !== true) {
+          if (isVercelAnalysis && result.analysis?.profile && result.analysis.profile.complete !== true) {
             setAnalysisNotice('Public profile coverage is incomplete. Finish pagination before generating a profile video.')
           }
-          setAnalysisJobId(queued.id)
+          if (isVercelAnalysis) setAnalysisReceiptId(result.analysisJobId || null)
+          else setAnalysisJobId(queued.id)
           analysisJobRef.current = null
         } catch (error) {
           if (controller.signal.aborted || (error as Error)?.name === 'AbortError') throw error
@@ -253,8 +266,14 @@ export default function App() {
             queuedAnalysisId = null
             analysisJobRef.current = null
           }
+          if (vercelServerlessEnabled && savedAnalysisCursor(url)
+            && error instanceof Error && /receipt|cursor/i.test(error.message)) {
+            // Cursors issued by older deployments are not valid receipts.
+            // Clear only validation failures; transient network errors remain resumable.
+            saveAnalysisCursor(url, null)
+          }
           setAnalysisNotice(vercelServerlessEnabled
-            ? 'Vercel analysis is unavailable. Showing basic link metadata; Analyze again to resume the saved cursor if one was available.'
+            ? 'Vercel analysis is unavailable. Showing basic link metadata; Analyze again to resume or restart analysis.'
             : 'Worker analysis is unavailable. Showing basic link metadata; you can still render in the browser.')
           m = await fetchMeta(url, vercelServerlessEnabled ? 'same-origin' : API_BASE_URL || (hybridApiEnabled ? 'same-origin' : ''))
         }
@@ -339,6 +358,7 @@ export default function App() {
     setDuration(nextDuration)
     setStoryboard(nextStoryboard)
     setAnalysisJobId(null)
+    setAnalysisReceiptId(null)
     setAnalysisNotice(null)
     setScript('')
     setScriptDirty(false)
@@ -412,8 +432,8 @@ export default function App() {
         const jobInput = {
           url: meta.url, template: templateId, aspect, durationSec: duration,
           aiClips: vercelServerlessEnabled ? false : aiClips, narration, music,
-          analysisJobId, includeProfile: true,
-          analysis: vercelServerlessEnabled ? meta.analysis : undefined,
+          analysisJobId: vercelServerlessEnabled ? analysisReceiptId : analysisJobId,
+          includeProfile: true,
           script: vercelServerlessEnabled ? (scriptDirty ? script : visibleScript) : undefined,
           voice,
           scenes: storyboard,
@@ -591,8 +611,17 @@ export default function App() {
                   <iframe className="yt-frame" src={embed} title="YouTube preview" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen />
                 ) : (
                   <div className="preview-thumb">
-                    {meta.image ? (
-                      <img src={meta.image} alt="" onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} />
+                    {previewImage ? (
+                      <img
+                        key={previewImage}
+                        src={previewImage}
+                        alt={meta.title ? `Preview of ${meta.title}` : 'Website preview'}
+                        onError={(e) => {
+                          const image = e.target as HTMLImageElement
+                          if (previewFallbackImage && image.getAttribute('src') !== previewFallbackImage) image.src = previewFallbackImage
+                          else image.style.display = 'none'
+                        }}
+                      />
                     ) : (
                       <div className="ph">No thumbnail available — the video will use a styled title card instead.</div>
                     )}
@@ -632,7 +661,7 @@ export default function App() {
                     <ExternalLink size={15} /> Open original
                   </a>
                   {meta.screenshot && (
-                    <a className="btn-ghost" href={meta.screenshot} target="_blank" rel="noreferrer">
+                    <a className="btn-ghost" href={mediaUrl(meta.screenshot)} target="_blank" rel="noreferrer">
                       <Film size={15} /> View screenshot
                     </a>
                   )}

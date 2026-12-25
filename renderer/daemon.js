@@ -168,7 +168,7 @@ export async function processRenderMessage(message, metadata = {}, {
   if (job.kind === 'explore') return processExplorerMessage(message, metadata, {
     store, explorer, journeyExplorer, renderer, credentials, otpProvider,
   })
-  if (['canceled', 'completed'].includes(job.status)) return job
+  if (['canceled', 'completed', 'failed'].includes(job.status)) return job
   const controller = new AbortController()
   let lastProgress = -1
   let lastStage = ''

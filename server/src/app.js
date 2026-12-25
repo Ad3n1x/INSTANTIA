@@ -223,7 +223,8 @@ export function createApp({
     const current = await store.get(id)
     if (!current) return res.status(404).json({ error: 'Job not found' })
     const claimToken = req.get('x-worker-claim') || ''
-    if (workerToken && current.claimToken && !claimToken) {
+    const claimRequired = Boolean(workerToken || requireWorkerAuth || current.claimToken || current.status === 'processing')
+    if (claimRequired && !claimToken) {
       return res.status(409).json({ error: 'A valid worker claim token is required' })
     }
     if (claimToken && current.claimToken && current.claimToken !== claimToken) {

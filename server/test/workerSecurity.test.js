@@ -25,6 +25,12 @@ test('authenticated workers must retain claim ownership and public jobs hide tok
   const claimed = await claimedResponse.json()
   assert.ok(claimed.claimToken)
 
+  const missingOwner = await fetch(`${base}/api/worker/jobs/secure-job`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-worker-token': 'test-secret' },
+    body: JSON.stringify({ status: 'completed' }),
+  })
+  assert.equal(missingOwner.status, 409)
   const wrongOwner = await fetch(`${base}/api/worker/jobs/secure-job`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-worker-token': 'test-secret', 'x-worker-claim': 'wrong-token' },
