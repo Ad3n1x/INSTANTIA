@@ -42,3 +42,23 @@ test('daemon leaves transient failures retryable and fails after three deliverie
   assert.equal(failed.status, 'failed')
   assert.match(failed.error, /encoder unavailable/)
 })
+
+test('daemon dispatches explorer jobs without invoking the video renderer', async (t) => {
+  const { store } = await setup(t)
+  const job = {
+    id: 'explorer-daemon-test', kind: 'explore', status: 'queued', stage: 'queued',
+    url: 'https://example.com', input: { maxPages: 1 }, authorizedOrigins: ['https://example.com'],
+  }
+  await store.put(job)
+  let renderCalls = 0
+  let explorerCalls = 0
+  const result = await processRenderMessage({ jobId: job.id }, {}, {
+    store,
+    renderer: async () => { renderCalls += 1 },
+    explorer: async () => { explorerCalls += 1; return { pages: [], formSubmissions: 0 } },
+  })
+  assert.equal(result.status, 'completed')
+  assert.equal(result.report.formSubmissions, 0)
+  assert.equal(renderCalls, 0)
+  assert.equal(explorerCalls, 1)
+})

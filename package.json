@@ -9,8 +9,10 @@
     "dev:api": "npm run dev --prefix server",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "npm test --prefix server && npm run test:renderer",
+    "test": "npm run test:frontend && npm test --prefix server && npm run test:renderer",
+    "test:frontend": "node --experimental-strip-types --test tests/frontend/*.test.js",
     "test:renderer": "node --test renderer/test/*.test.js",
+    "test:quickcart-fixture": "node renderer/quickCartFixture.js",
     "test:worker": "python3 -m unittest discover -s worker -p 'test_*.py'"
   },
   "dependencies": {

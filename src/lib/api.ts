@@ -1,5 +1,6 @@
 import type { LinkMeta, PageAnalysis } from './urlTools'
 import type { Scene } from './videoEngine'
+import type { ExplorerJob, ExplorerJobInput } from './explorer'
 
 export interface HybridJob {
   id: string
@@ -51,8 +52,8 @@ function requireApi() {
   if (!hybridApiEnabled && !vercelServerlessEnabled) throw new Error('API is not configured')
 }
 
-async function parseResponse(response: Response) {
-  const data = await response.json().catch(() => ({})) as HybridJob & { error?: string }
+async function parseResponse<T = HybridJob>(response: Response): Promise<T> {
+  const data = await response.json().catch(() => ({})) as T & { error?: string }
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`)
   return data
 }
@@ -110,6 +111,49 @@ export async function createAnalysisJob(
     signal,
   })
   return parseResponse(response) as Promise<HybridJob>
+}
+
+/** Start only the explicit read-only explorer mode from the Studio. */
+export async function createExplorerJob(input: ExplorerJobInput, signal?: AbortSignal): Promise<ExplorerJob> {
+  requireApi()
+  const response = await fetch(apiUrl('/api/explore'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...input, mode: 'read-only' }),
+    signal,
+  })
+  return parseResponse<ExplorerJob>(response)
+}
+
+export async function getExplorerJob(id: string, signal?: AbortSignal): Promise<ExplorerJob> {
+  requireApi()
+  const response = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(id)}`), { signal })
+  return parseResponse<ExplorerJob>(response)
+}
+
+export async function cancelExplorerJob(id: string): Promise<ExplorerJob> {
+  requireApi()
+  const response = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(id)}/cancel`), { method: 'POST' })
+  return parseResponse<ExplorerJob>(response)
+}
+
+export async function waitForExplorerJob(
+  id: string,
+  onUpdate: (job: ExplorerJob) => void,
+  signal?: AbortSignal,
+): Promise<ExplorerJob> {
+  const deadline = Date.now() + 10 * 60 * 1000
+  while (true) {
+    if (signal?.aborted) throw new DOMException('Website exploration cancelled', 'AbortError')
+    if (Date.now() > deadline) throw new Error('Website exploration timed out; the job can be checked again later')
+    const job = await getExplorerJob(id, signal)
+    onUpdate(job)
+    if (job.status === 'completed') return job
+    if (job.status === 'failed' || job.status === 'canceled') {
+      throw new Error(job.error || `Website exploration ${job.status}`)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+  }
 }
 
 export async function getHybridJob(id: string, signal?: AbortSignal): Promise<HybridJob> {

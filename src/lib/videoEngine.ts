@@ -1,6 +1,9 @@
 import type { LinkMeta } from './urlTools'
 import { drawCaption } from './captions'
 import { createWebGLCompositor, type WebGLCompositor } from './webglCompositor'
+// Keep the encoder in the entry bundle. A lazy hashed chunk can 404 after a
+// deployment when an already-loaded HTML entry references an older asset.
+import { renderMp4 } from './mp4Engine'
 import {
   abortError,
   createCaptionCues,
@@ -13,7 +16,7 @@ import {
 } from './narration'
 
 export type TemplateId = 'cinematic' | 'minimal' | 'bold' | 'news'
-export type AspectId = '16:9' | '9:16' | '1:1'
+export type AspectId = '16:9' | '9:16' | '1:1' | '4:5'
 
 export interface Template {
   id: TemplateId
@@ -55,6 +58,7 @@ export const ASPECTS: Record<AspectId, { w: number; h: number; label: string; hi
   '16:9': { w: 1280, h: 720, label: '16:9', hint: 'YouTube / landscape' },
   '9:16': { w: 720, h: 1280, label: '9:16', hint: 'TikTok / Reels / Shorts' },
   '1:1': { w: 960, h: 960, label: '1:1', hint: 'Feed / square' },
+  '4:5': { w: 1080, h: 1350, label: '4:5', hint: 'Instagram / portrait feed' },
 }
 
 export interface Scene {
@@ -619,7 +623,6 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
     // WebCodecs gives deterministic frames and a real MP4 with an audio track.
     if (typeof VideoEncoder !== 'undefined' && (!wantsAudio || typeof AudioEncoder !== 'undefined')) {
       try {
-        const { renderMp4 } = await import('./mp4Engine')
         const blob = await renderMp4({
           canvas: renderCanvas,
           drawFrame,

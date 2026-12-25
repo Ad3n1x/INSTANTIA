@@ -1,3 +1,5 @@
+import { buildWebsiteIntelligence } from './websiteIntelligence.js'
+
 const clamp = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max)
 
 function sceneDurations(total, weights) {
@@ -39,7 +41,7 @@ export function buildPlan(meta, options, analysis = null) {
     bold: 'high-energy graphic style, bold color, dynamic camera movement',
     news: 'professional broadcast style, calm camera movement, clear information hierarchy',
   }[options.template]
-  const aspect = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960] }[options.aspect]
+  const aspect = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960], '4:5': [1080, 1350] }[options.aspect]
   const points = analysisPoints(analysis)
 
   if (points.length) {
@@ -101,4 +103,28 @@ export function buildPlan(meta, options, analysis = null) {
     },
   ].map((scene) => ({ ...scene, width: aspect[0], height: aspect[1] }))
   return { scenes, language: 'en', version: 1 }
+}
+
+/** Reuse the existing storyboard generator without inventing website claims. */
+export function buildPlanFromWebsiteExploration(exploration = {}, options = {}) {
+  const intelligence = exploration.intelligence || buildWebsiteIntelligence(exploration.pages)
+  const sourceUrl = intelligence.sourceUrl || ''
+  let hostname = sourceUrl
+  try { hostname = new URL(sourceUrl).hostname } catch { /* retain the source label */ }
+  const firstPage = Array.isArray(exploration.pages) ? exploration.pages[0] : null
+  const meta = {
+    title: intelligence.title || hostname || 'Website exploration',
+    description: intelligence.description || `Observed ${hostname || 'website'} pages and visible user journeys.`,
+    url: sourceUrl,
+    hostname,
+    image: intelligence.images[0] || firstPage?.images?.[0] || null,
+  }
+  const analysis = {
+    description: meta.description,
+    keyPoints: intelligence.observedFacts.map((fact) => fact.text).slice(0, 4),
+    images: intelligence.images,
+  }
+  return buildPlan(meta, {
+    template: 'cinematic', aspect: '16:9', durationSec: 18, ...options,
+  }, analysis)
 }

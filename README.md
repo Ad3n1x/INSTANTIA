@@ -44,9 +44,15 @@ The API supports resuming an analysis by passing the previous response's `nextCu
 
 ### Editable storyboards and camera compositing
 
-The Studio exposes scene titles, body/narration text, optional image URLs, reordering, add/remove, and per-scene seconds. The backend accepts at most 12 scenes, server-assigns dimensions from the selected aspect ratio, and requires integer durations totaling the selected video length. Both the Express/Redis worker and Vercel CPU renderer consume the validated plan; the browser renderer uses the same per-scene timings.
+The Studio exposes scene titles, body/narration text, optional image URLs, reordering, add/remove, and per-scene seconds. Supported output ratios are 16:9, 9:16, 1:1, and 4:5; 4:5 uses a 1080×1350 canvas. The backend accepts at most 12 scenes, server-assigns dimensions from the selected aspect ratio, and requires integer durations totaling the selected video length. Both the Express/Redis worker and Vercel CPU renderer consume the validated plan; the browser renderer uses the same per-scene timings.
 
 The CPU FFmpeg path applies a bounded zoom/pan camera move to static captures and source images. Browser mode uses WebGL for camera composition and vignette when a WebGL context is available, while retaining the Canvas 2D rasterizer as the source of text and imagery. A Canvas/MediaRecorder fallback is labeled in the result; WebGL may itself use a software implementation and is not represented as WebGPU or guaranteed hardware acceleration. WebGPU compositing is not claimed by this implementation.
+
+### Pre-render QA and safe variations
+
+The Studio's **Pre-render QA** panel runs deterministic storyboard heuristics for invalid durations, timeline mismatches, missing visuals, short scenes, repeated narration, narration pacing, and aspect mismatches. Critical structural issues block rendering; warnings include scene-specific evidence and a recommendation for human review. This is not visual inspection, media-rights verification, or an audio/video synchronization measurement.
+
+Safe creative variations provide hook-focused pacing and alternative visual templates. They preserve every narration line, factual statement, image reference, scene, and the exact total timeline duration. Apply a variation and review the resulting storyboard before exporting. Actual rendered-video QA and automatic visual repair remain separate future increments.
 
 ## Vercel setup
 
@@ -58,6 +64,37 @@ The CPU FFmpeg path applies a bounded zoom/pan camera move to static captures an
 6. Verify `/api/health`, then submit a render and poll its status. The Daemon stores progress in Blob and acknowledges queue deliveries only after processing. Long renders are not expected to fit in one standard Function invocation.
 
 Daemons do not support Preview deployments, inbound HTTP/TCP traffic, persistent local storage, autoscaling, or `vercel dev` in the current beta. Use production/custom environments for live Daemon testing and run the image locally for development. Large MP4 and SRT files are stored in Blob, not returned as JSON Function responses. Downloads use short-lived, pathname-scoped signed URLs; the app routes do not expose store credentials.
+
+### Website explorer and authorized QuickCart journey
+
+`POST /api/explore` creates a durable `kind: "explore"` job on the existing render Queue and CPU Daemon. Set `EXPLORER_ALLOWED_ORIGINS` to an explicit comma-separated HTTP(S) origin allowlist; requests fail closed when it is unset or when the target origin is not listed. Read-only input accepts `url`, `maxPages` (1–5), `maxDepth` (0–2), `viewport` (`desktop`, `tablet`, or `mobile`), and `includeImages`.
+
+The read-only explorer uses isolated Chromium contexts, DNS-pinned bounded GET/HEAD requests, origin checks on every redirect, a 250-request/16 MiB resource budget, and viewport-only screenshots capped at 4 MiB. It records visible text, headings, links, controls, forms, and same-origin images without submitting forms or reading form values. The Studio's **Website explorer** panel starts the job with the selected aspect ratio, shows source-linked evidence, and can load the reusable plan into the existing editable storyboard for human review. The completed job at `GET /api/jobs/:id` contains an allowlisted evidence report and storyboard plan; raw page text, form definitions, authenticated input/reports, and signed Blob URLs are not returned. Screenshots use scoped URLs at `GET /api/jobs/:id/explorer/:page`, and authenticated journey captures are not served by that route.
+
+### Tester fixture — no live account or OTP
+
+Every tester can run the complete journey against the isolated real-Chromium QuickCart fixture without configuring Vercel, credentials, an OTP file, or a local OTP provider:
+
+```sh
+npm run test:quickcart-fixture
+```
+
+The command uses an in-memory QuickCart-compatible transport and dummy data only; it never contacts the live QuickCart site or API. It writes `report.json` and public screenshots under `.cache/quickcart-fixture/<run-id>/`. The report is explicitly marked `mode: "fixture"` and `liveAccount: false`. Use `--output DIR` to choose another artifact directory. Add `--video` to run the existing CPU renderer and produce MP4/SRT artifacts; that optional path requires the repository's FFmpeg and Phonon runtime assets. The default fixture command is report/storyboard only and needs only Chromium.
+
+```sh
+npm run test:quickcart-fixture -- --output /tmp/quickcart-fixture
+npm run test:quickcart-fixture -- --video
+```
+
+#### Opt-in authenticated QuickCart seller journey
+
+The `quickcart-seller` mode is an explicit, separately authorized increment for a dedicated test account. It is not enabled by read-only exploration. The request must include `mode: "quickcart-seller"`, the QuickCart `url`, its exact `apiOrigin`, and explicit `createStore`, `createProduct`, and `createVideo` choices. The public API requires the server-side `QUICKCART_JOURNEY_KEY` and an `x-url2video-journey-key` request header; the key is never accepted as job input or returned in job state.
+
+The Daemon also requires a dedicated test email, password, and phone number through `QUICKCART_TEST_EMAIL`, `QUICKCART_TEST_PASSWORD`, and `QUICKCART_TEST_PHONE`. Secure OTP delivery must be configured before sign-up through `QUICKCART_OTP_FILE` (a mounted file containing either a six-digit code or JSON with `email` and `otp`) or a local executable provider. For the latter, set `QUICKCART_OTP_COMMAND` and optionally `QUICKCART_OTP_ARGS` as a JSON string array. The executable is invoked without a shell, its output is captured only in memory, and failures do not include stdout or stderr. Configure only one of the file and command providers. Embedded Daemons can instead receive an `otpProvider` function and in-memory `credentials` through `runDaemon`; they are never persisted in the job. Do not put credentials or OTP values in chat, job input, logs, or reports.
+
+Both the QuickCart site and API origins must be in `EXPLORER_ALLOWED_ORIGINS`. The journey is limited to seller sign-up, OTP verification, password sign-in, and explicitly enabled test store/product creation; custom store/product names and store slugs must remain clearly labeled as test data. Orders, payments, checkout, deletion, settings, profile, discount, and other API mutations are blocked. Private auth/dashboard screens are not uploaded or used as video evidence; only public page evidence drives the storyboard. A failed seller mutation is failed closed rather than blindly retried, and a saved report resumes at rendering without repeating seller actions.
+
+Live Vercel Queue/Blob/Daemon and authorized external-site behavior still require production end-to-end verification. No live account, OTP, purchase, or website video is created by the local tests.
 
 ### Local CPU renderer checks
 
@@ -131,6 +168,8 @@ The Modal recipe requests an A100-80GB and mounts a persistent Modal Volume. It 
 | `GET` | `/api/meta?url=…` | Return basic link metadata for the studio |
 | `POST` | `/api/analyze` | Read a bounded public page/profile; pass `cursor` to resume |
 | `POST` | `/api/jobs` | Create a validated Vercel CPU render job |
+| `POST` | `/api/explore` | Create an authorized read-only or explicitly keyed QuickCart seller journey job |
+| `GET` | `/api/jobs/:id/explorer/:page` | Download a private explorer screenshot |
 | `GET` | `/api/voices` | List local voices and, when configured, ElevenLabs account voices |
 | `POST` | `/api/speech` | Synthesize Kokoro/ElevenLabs narration as mono WAV |
 | `GET` | `/api/jobs/:id` | Poll durable status, stage, progress, and download URLs |

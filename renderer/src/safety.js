@@ -2,6 +2,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { lookup } from 'node:dns/promises'
 import ipaddr from 'ipaddr.js'
+import { originAllowed } from './explorerPolicy.js'
 
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
@@ -61,7 +62,7 @@ export async function resolvePublicUrl(value, { lookupFn = lookup } = {}) {
   return parseAndResolve(value, lookupFn)
 }
 
-function requestPinned(parsed, addresses, { timeoutMs, headers }) {
+function requestPinned(parsed, addresses, { timeoutMs, headers, method = 'GET', body = null }) {
   return new Promise((resolve, reject) => {
     const transport = parsed.protocol === 'https:' ? https : http
     let settled = false
@@ -71,7 +72,7 @@ function requestPinned(parsed, addresses, { timeoutMs, headers }) {
       reject(error)
     }
     const request = transport.request(parsed, {
-      method: 'GET',
+      method,
       headers: headers || {
         'user-agent': 'URL2VIDEO-cpu-renderer/1.0',
         accept: 'image/*',
@@ -98,6 +99,7 @@ function requestPinned(parsed, addresses, { timeoutMs, headers }) {
     })
     request.once('error', fail)
     request.setTimeout(timeoutMs, () => request.destroy(new Error('Image request timed out')))
+    if (body !== null && body !== undefined) request.write(body)
     request.end()
   })
 }
@@ -122,34 +124,59 @@ export async function fetchPublicBuffer(value, baseUrl, {
   request = requestPinned,
   headers,
   allowedContentTypes = null,
+  allowedOrigins = null,
+  followRedirects = true,
+  method = 'GET',
+  allowedMethods = ['GET', 'HEAD'],
+  body = null,
+  allowErrorStatuses = false,
   label = 'resource',
 } = {}) {
+  const normalizedMethod = String(method).toUpperCase()
+  if (!allowedMethods.includes(normalizedMethod)) throw new Error(`Unsupported ${label} method`)
   let current
   try { current = baseUrl ? new URL(value, baseUrl).toString() : new URL(value).toString() } catch {
     throw new Error(`Invalid public ${label} URL`)
   }
   for (let redirect = 0; redirect < 5; redirect += 1) {
+    if (allowedOrigins && !originAllowed(current, allowedOrigins)) {
+      throw new Error(`${label} URL is outside the authorized origin allowlist`)
+    }
     const { parsed, addresses } = await resolvePublicUrl(current, { lookupFn })
-    const response = await request(parsed, addresses, { timeoutMs, headers })
+    const response = await request(parsed, addresses, { timeoutMs, headers, method: normalizedMethod, body })
+    const responseHeaders = response.headers || {}
+    const contentType = String(responseHeaders['content-type'] || '').toLowerCase()
     if (response.statusCode >= 300 && response.statusCode < 400) {
-      const location = response.headers.location
+      const location = responseHeaders.location
       response.resume()
       if (!location) throw new Error(`${label} redirect did not include a location`)
-      current = new URL(location, current).toString()
+      const redirectUrl = new URL(location, current).toString()
+      if (!followRedirects) {
+        return {
+          finalUrl: current, redirectUrl, body: Buffer.alloc(0), contentType,
+          statusCode: response.statusCode, headers: responseHeaders,
+        }
+      }
+      if (!['GET', 'HEAD'].includes(normalizedMethod)) {
+        throw new Error(`${label} redirects are not followed for ${normalizedMethod} requests`)
+      }
+      current = redirectUrl
       continue
     }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    if ((response.statusCode < 200 || response.statusCode >= 300) && !allowErrorStatuses) {
       response.resume()
       throw new Error(`${label} returned ${response.statusCode}`)
     }
-    const contentType = String(response.headers['content-type'] || '').toLowerCase()
     if (contentType && allowedContentTypes
       && !allowedContentTypes.some((allowed) => contentType.startsWith(allowed))) {
       response.resume()
       throw new Error(`Source URL did not return ${label} content`)
     }
-    const body = await readBody(response, maxBytes, label)
-    return { finalUrl: current, body, contentType }
+    const responseBody = await readBody(response, maxBytes, label)
+    return {
+      finalUrl: current, body: responseBody, contentType,
+      statusCode: response.statusCode, headers: responseHeaders,
+    }
   }
   throw new Error(`Too many ${label} redirects`)
 }
