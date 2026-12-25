@@ -49,3 +49,14 @@ test('image transport receives the validated addresses and enforces content limi
     lookupFn: publicLookup, maxBytes: 3, request: async () => imageResponse('too large'),
   }), /too large/)
 })
+
+test('public resource redirects can be restricted to an explicit origin policy', async () => {
+  const redirect = Readable.from([])
+  redirect.statusCode = 302
+  redirect.headers = { location: 'https://outside.example/redirected' }
+  await assert.rejects(fetchPublicBuffer('https://example.com/start', null, {
+    lookupFn: publicLookup,
+    request: async () => redirect,
+    allowRedirect: (url) => new URL(url).origin === 'https://example.com',
+  }), /outside the allowed origin policy/)
+})
