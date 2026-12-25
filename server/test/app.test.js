@@ -23,6 +23,12 @@ test('API supports the complete worker job lifecycle', async (t) => {
     await fs.rm(artifactDir, { recursive: true, force: true })
   })
   const base = `http://127.0.0.1:${server.address().port}`
+  const metaResponse = await fetch(`${base}/api/meta?url=${encodeURIComponent('https://example.com')}`)
+  assert.equal(metaResponse.status, 200)
+  assert.equal((await metaResponse.json()).title, 'Example')
+  const invalidMetaResponse = await fetch(`${base}/api/meta?url=`)
+  assert.equal(invalidMetaResponse.status, 400)
+
   const createdResponse = await fetch(`${base}/api/jobs`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url: 'https://example.com', durationSec: 6 }),

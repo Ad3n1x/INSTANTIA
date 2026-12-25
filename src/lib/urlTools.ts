@@ -95,7 +95,7 @@ function fallbackTitle(url: string): string {
  * Fetch rich metadata for any URL via Microlink (free, no key).
  * Falls back gracefully when the network or API is unavailable.
  */
-export async function fetchMeta(url: string): Promise<LinkMeta> {
+export async function fetchMeta(url: string, apiBaseUrl = ''): Promise<LinkMeta> {
   const { kind, label } = detectKind(url)
   const ytId = getYouTubeId(url)
   let hostname = ''
@@ -114,10 +114,26 @@ export async function fetchMeta(url: string): Promise<LinkMeta> {
     favicon: null,
   }
 
+  if (apiBaseUrl) {
+    try {
+      const response = await fetch(`${apiBaseUrl.replace(/\/+$/, '')}/api/meta?url=${encodeURIComponent(url)}`, {
+        signal: AbortSignal.timeout(10000),
+      })
+      if (response.ok) {
+        const data = await response.json()
+        if (data && typeof data.title === 'string') return { ...base, ...data, url }
+      }
+    } catch {
+      // The direct metadata request below remains available if the API is down.
+    }
+  }
+
   try {
     const api = `https://api.microlink.io?url=${encodeURIComponent(url)}&screenshot=true&meta=true&embed=screenshot.url`
     // Metadata call (JSON)
-    const metaRes = await fetch(`https://api.microlink.io?url=${encodeURIComponent(url)}&meta=true`)
+    const metaRes = await fetch(`https://api.microlink.io?url=${encodeURIComponent(url)}&meta=true`, {
+      signal: AbortSignal.timeout(8000),
+    })
     if (metaRes.ok) {
       const json = await metaRes.json()
       const d = json?.data

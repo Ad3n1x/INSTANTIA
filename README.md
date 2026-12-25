@@ -22,7 +22,7 @@ Python GPU worker (provider agnostic)
 Shared artifact volume or object storage -> download URL
 ```
 
-The frontend uses the hybrid API when `VITE_API_URL` is set. Without it, the UI explicitly uses the old Canvas + MediaRecorder fallback; it does not pretend that a GPU pipeline is running.
+The frontend uses the hybrid API when `VITE_API_URL` is set and Hybrid GPU mode is selected. The browser mode uses deterministic Mediabunny/WebCodecs MP4 rendering with fixed canvas frames, on-device English narration (Phonon 31m), optional generated music, editable script text, burned-in captions, and SRT downloads. A clearly labeled Canvas/MediaRecorder compatibility path is used when WebCodecs is unavailable; some Chromium builds need a smaller canvas for that path. Narration and music are mixed into the audio track so they are present in preview and downloads. The first neural narration use downloads the model and voice files from Hugging Face; if that is unavailable, a self-contained eSpeak-NG compatibility voice is used instead. Later neural uses can use the browser cache. This browser flow does not pretend that a GPU pipeline is running, and cross-origin websites cannot always be captured by a browser.
 
 ## Open-source stack
 
@@ -33,12 +33,14 @@ The frontend uses the hybrid API when `VITE_API_URL` is set. Without it, the UI 
 - [HyperFrames](https://github.com/heygen-com/hyperframes) — Apache-2.0 HTML/CSS/JS-to-video rendering.
 - [FFmpeg](https://ffmpeg.org/) — encoding, transitions, captions, and audio mixing.
 - [Piper](https://github.com/OHF-Voice/piper1-gpl) — local neural text-to-speech; the current repository is GPL-3.0.
+- [Phonon 31m](https://huggingface.co/gradium/phonon-31m-en) — Apache-2.0 English narration for the browser fallback, loaded through `phonon-tts` (MIT OR Apache-2.0).
+- [eSpeak-NG](https://github.com/espeak-ng/espeak-ng) — self-contained offline compatibility narration when the neural model cannot be downloaded (GPL-3.0-or-later).
 
-Model weights and voice files are intentionally not committed. The Modal recipe downloads them at runtime.
+Modal model weights and neural voice files are intentionally not committed; the Modal recipe downloads them at runtime. The eSpeak-NG compatibility data ships as an npm dependency.
 
 ## Local development
 
-Requirements: Node.js 20+, Python 3.11+, and FFmpeg for actual rendering.
+Requirements: Node.js 20+, Python 3.11+, and FFmpeg for the remote actual rendering. The browser renderer requires a current browser with WebAssembly SIMD and module workers for neural narration, Canvas, Web Audio, and either WebCodecs or MediaRecorder for video. The eSpeak-NG compatibility voice is bundled with the app and does not require a model download.
 
 ```bash
 npm install
@@ -48,7 +50,7 @@ python3 -m venv .venv
 npm run dev
 ```
 
-`npm run dev` starts Vite and the API. With no `VITE_API_URL`, the frontend uses its browser fallback. To exercise the hybrid API, configure Redis and start the worker as described below.
+`npm run dev` starts Vite and the API. With no `VITE_API_URL`, the frontend uses its narrated browser renderer. To exercise the hybrid API, configure Redis and start the worker as described below, then choose Hybrid GPU mode in the studio. Browser fallback output is MP4 when WebCodecs is available and may be WebM rather than MP4 depending on the compatibility recorder; the download is labeled with its actual format.
 
 ## Docker Compose: API + queue + worker
 
@@ -100,6 +102,7 @@ See [`worker/README.md`](worker/README.md) for the ComfyUI/Docker alternative an
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
+| `GET` | `/api/meta?url=…` | Analyze a link and return metadata for the studio |
 | `POST` | `/api/jobs` | Create a validated hybrid render job |
 | `GET` | `/api/jobs/:id` | Poll status, stage, progress, and download URL |
 | `POST` | `/api/jobs/:id/cancel` | Cancel a queued/active job |

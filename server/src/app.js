@@ -7,7 +7,7 @@ import { config } from './config.js'
 import { JobStore } from './store.js'
 import { fetchMeta } from './metadata.js'
 import { buildPlan } from './plan.js'
-import { parseJobInput, ValidationError } from './validation.js'
+import { normalizeUrl, parseJobInput, ValidationError } from './validation.js'
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
 
@@ -47,6 +47,12 @@ export function createApp({
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, queue: store.mode, pipeline: 'hybrid', timestamp: new Date().toISOString() })
   })
+
+  app.get('/api/meta', asyncRoute(async (req, res) => {
+    const url = normalizeUrl(req.query.url)
+    const meta = await metadataFetcher(url)
+    res.json(meta)
+  }))
 
   app.post('/api/jobs', asyncRoute(async (req, res) => {
     const input = parseJobInput(req.body)
