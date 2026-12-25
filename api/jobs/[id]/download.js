@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { createJobStore } from '../../../renderer/src/store.js'
+import { requestOidcToken } from '../../../server/src/vercelAuth.js'
 
 export const maxDuration = 60
 
@@ -10,7 +11,7 @@ export default async function handler(req, res) {
   }
   try {
     const id = req.query?.id || new URL(req.url, 'http://local').pathname.split('/').at(-2)
-    const store = createJobStore()
+    const store = createJobStore({ oidcToken: requestOidcToken(req) })
     const job = await store.get(id)
     if (!job || job.status !== 'completed' || !job.outputUrl) return res.status(404).json({ error: 'Video is not ready' })
     if (!store.localDir) {
