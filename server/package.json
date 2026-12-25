@@ -13,6 +13,10 @@
     "express": "^4.21.2",
     "ioredis": "^5.4.2",
     "ipaddr.js": "^2.2.0",
+    "kokoro-js": "^1.2.1",
     "node-html-parser": "^9.0.23"
+  },
+  "overrides": {
+    "@huggingface/transformers": "4.3.2"
   }
 }

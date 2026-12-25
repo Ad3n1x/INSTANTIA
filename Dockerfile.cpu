@@ -11,10 +11,14 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
 COPY renderer/package.json renderer/package-lock.json ./
 RUN npm ci --omit=dev
 COPY renderer/ ./
 COPY public/phonon ./assets/phonon
+# The renderer resolves this provider from /app/server in the image layout.
+COPY server/src/voiceCatalog.js ./server/src/voiceCatalog.js
+COPY server/src/speechProviders.js ./server/src/speechProviders.js
 
 ENV FFMPEG_BIN=/usr/bin/ffmpeg \
     FFMPEG_FONT_DIR=/usr/share/fonts/truetype/dejavu \

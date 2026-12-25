@@ -1,6 +1,7 @@
 import { parseJobInput, ValidationError } from './validation.js'
+import { PHONON_VOICES, parseVoiceId } from './voiceCatalog.js'
 
-export const CPU_VOICES = ['reuben', 'easton', 'sterling', 'zoey', 'maeve']
+export const CPU_VOICES = PHONON_VOICES.map((voice) => voice.id)
 export const CPU_SCRIPT_LIMIT = 12_000
 
 const text = (value, max) => String(value ?? '').slice(0, max)
@@ -67,8 +68,10 @@ export function parseCpuRenderInput(body = {}) {
   // AI clips are deliberately not accepted by the CPU pipeline. The UI hides
   // this option and the renderer uses source images/placeholders instead.
   const input = parseJobInput({ ...body, aiClips: false })
-  const voice = body.voice ?? 'reuben'
-  if (!CPU_VOICES.includes(voice)) throw new ValidationError('Unknown narration voice')
+  const requestedVoice = body.voice ?? 'reuben'
+  const parsedVoice = parseVoiceId(requestedVoice)
+  if (!parsedVoice) throw new ValidationError('Unknown narration voice')
+  const voice = parsedVoice.id
   if (body.script !== undefined && body.script !== null && typeof body.script !== 'string') {
     throw new ValidationError('Narration script must be text')
   }

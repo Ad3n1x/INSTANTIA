@@ -13,7 +13,14 @@ import {
 import {
   API_BASE_URL, cancelHybridJob, createAnalysisJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForHybridJob,
 } from './lib/api'
-import { defaultNarrationScript, NARRATION_VOICES, type NarrationVoiceId } from './lib/narration'
+import { defaultNarrationScript } from './lib/narration'
+import {
+  STATIC_VOICE_OPTIONS,
+  VOICE_GROUPS,
+  type NarrationVoiceId,
+  type VoiceOption,
+} from './lib/voices'
+import { fetchVoiceCatalog } from './lib/voiceApi'
 import {
   addScene, createStoryboard, moveScene, removeScene, resizeStoryboard,
   setSceneDuration, storyboardDuration, type EditableScene,
@@ -75,7 +82,7 @@ const STAGE_LABELS: Record<string, string> = {
   rendering_motion_graphics: 'Rendering HyperFrames motion graphics',
   encoding_mp4: 'Encoding the final MP4',
   rendering_browser: 'Rendering the browser fallback',
-  loading_voice: 'Loading the on-device narration voice',
+  loading_voice: 'Loading the narration voice',
   creating_music: 'Creating the music bed',
   reading_page: 'Reading the public page',
   analyzing_page: 'Extracting key points and source coverage',
@@ -99,6 +106,8 @@ export default function App() {
   const [narration, setNarration] = useState(true)
   const [music, setMusic] = useState(true)
   const [voice, setVoice] = useState<NarrationVoiceId>('reuben')
+  const [elevenLabsVoices, setElevenLabsVoices] = useState<VoiceOption[]>([])
+  const [voiceCatalogNotice, setVoiceCatalogNotice] = useState<string | null>(null)
   const [script, setScript] = useState('')
   const [scriptDirty, setScriptDirty] = useState(false)
   const [storyboard, setStoryboard] = useState<EditableScene[]>([])
@@ -119,7 +128,10 @@ export default function App() {
   const analysisJobRef = useRef<string | null>(null)
 
   const template = TEMPLATES.find((t) => t.id === templateId) ?? TEMPLATES[0]
+  const selectedVoiceOption = [...STATIC_VOICE_OPTIONS, ...elevenLabsVoices]
+    .find((option) => option.id === voice)
   const busy = phase === 'loading-meta' || phase === 'generating'
+  const speechApiAvailable = hybridApiEnabled || vercelServerlessEnabled
   const useHybrid = hybridApiEnabled && !vercelServerlessEnabled && renderMode === 'hybrid'
   const visibleScript = meta && !scriptDirty ? defaultNarrationScript(meta, duration) : script
   const profileIncomplete = Boolean(meta?.analysis?.profile && (
@@ -139,6 +151,24 @@ export default function App() {
     if (captionsUrl?.startsWith('blob:')) URL.revokeObjectURL(captionsUrl)
   }, [captionsUrl])
   useEffect(() => { inputRef.current?.focus() }, [])
+  useEffect(() => {
+    if (!speechApiAvailable) return
+    let active = true
+    const controller = new AbortController()
+    fetchVoiceCatalog(controller.signal).then((catalog) => {
+      if (!active) return
+      setElevenLabsVoices(catalog.voices.filter((option) => option.provider === 'elevenlabs'))
+      setVoiceCatalogNotice(catalog.elevenLabsError
+        || (catalog.elevenLabsTruncated ? 'Showing the first 200 ElevenLabs voices.' : null))
+    }).catch((error) => {
+      // Local voices remain usable when the optional cloud catalog is offline.
+      if (active && (error as Error)?.name !== 'AbortError') setVoiceCatalogNotice(null)
+    })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [speechApiAvailable])
   useEffect(() => () => {
     generationController.current?.abort()
     analysisController.current?.abort()
@@ -387,7 +417,7 @@ export default function App() {
                 ? 'Paste a link and our hybrid pipeline will storyboard it, generate AI clips on a GPU worker, add narration and captions, and encode a polished MP4.'
                 : hybridApiEnabled
                   ? 'Paste a link and create a narrated, captioned video in your browser. You can switch to the remote Hybrid GPU pipeline above.'
-                  : 'Paste a link and create a narrated, captioned video in your browser with on-device voice and optional music.'}
+                  : 'Paste a link and create a narrated, captioned video in your browser with selectable voices and optional music.'}
           </p>
 
           <form className="urlbar" onSubmit={onSubmit}>
@@ -512,7 +542,7 @@ export default function App() {
                     Hybrid GPU<small>Remote AI + MP4</small>
                   </button>
                   <button className={`seg-btn ${!useHybrid ? 'active' : ''}`} onClick={() => setRenderMode('browser')} disabled={busy}>
-                    Browser<small>WebGL / Canvas + local audio</small>
+                    Browser<small>WebGL / Canvas + narration</small>
                   </button>
                 </div>
               </>
@@ -588,13 +618,28 @@ export default function App() {
                   disabled={busy}
                   aria-label="Narration voice"
                 >
-                  {NARRATION_VOICES.map((option) => (
-                    <option key={option.id} value={option.id}>{option.name}</option>
+                  {VOICE_GROUPS.filter((group) => group.id !== 'kokoro' || speechApiAvailable).map((group) => (
+                    <optgroup key={group.id} label={group.label}>
+                      {group.voices.map((option) => (
+                        <option key={option.id} value={option.id}>{option.name}</option>
+                      ))}
+                    </optgroup>
                   ))}
+                  {elevenLabsVoices.length > 0 && (
+                    <optgroup label="ElevenLabs · cloud">
+                      {elevenLabsVoices.map((option) => (
+                        <option key={option.id} value={option.id}>{option.name}</option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
                 <div className="field-hint">
-                  {NARRATION_VOICES.find((option) => option.id === voice)?.description} · {vercelServerlessEnabled ? 'server-side CPU narration' : 'natural neural speech'}
+                  {selectedVoiceOption?.description || 'Choose a narration voice'} · {selectedVoiceOption?.provider === 'phonon'
+                    ? (vercelServerlessEnabled ? 'server-side Phonon narration' : 'on-device Phonon narration')
+                    : 'server-side narration'}
                 </div>
+                {voiceCatalogNotice && <div className="field-hint">{voiceCatalogNotice}</div>}
+                {!speechApiAvailable && <div className="field-hint">Kokoro and ElevenLabs voices require an API configuration.</div>}
               </div>
             )}
 
@@ -611,8 +656,8 @@ export default function App() {
                   aria-label="Narration script"
                 />
                 <div className="field-hint">{vercelServerlessEnabled
-                  ? 'Edit the generated script or use the default. The Vercel Daemon synthesizes this script server-side with the selected CPU voice, then adds optional music and burned-in plus SRT captions.'
-                  : 'Edit the generated script or use the default. English on-device narration, optional music, and burned-in plus SRT captions are included. If the neural voice cannot download, the built-in compatibility voice is used.'}</div>
+                  ? 'Edit the generated script or use the default. The Vercel Daemon synthesizes this script server-side with the selected voice, then adds optional music and burned-in plus SRT captions.'
+                  : 'Edit the generated script or use the default. Narration uses the selected voice, with optional music and burned-in plus SRT captions. If the selected voice is unavailable, the built-in compatibility voice is used.'}</div>
               </>
             )}
 

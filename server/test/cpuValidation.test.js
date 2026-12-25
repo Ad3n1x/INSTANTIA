@@ -12,7 +12,7 @@ const completeProfile = {
   },
 }
 
-test('CPU input keeps the five voices and disables GPU clips', () => {
+test('CPU input keeps Phonon compatibility and disables GPU clips', () => {
   const input = parseCpuRenderInput({ url: 'https://example.com', voice: 'maeve', aiClips: true, script: 'Hello.' })
   assert.equal(input.voice, 'maeve')
   assert.equal(input.options.aiClips, false)

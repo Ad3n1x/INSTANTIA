@@ -8,10 +8,45 @@ import { initSync, Model } from 'phonon-tts/raw'
 const require = createRequire(import.meta.url)
 const VOICES = new Set(['reuben', 'easton', 'sterling', 'zoey', 'maeve'])
 const DEFAULT_SEED = 4242424242424242n
+
+function parseRendererVoice(value) {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (VOICES.has(id)) return { provider: 'phonon', id, voice: id }
+  if (id.startsWith('phonon:')) {
+    const voice = id.slice('phonon:'.length)
+    return VOICES.has(voice) ? { provider: 'phonon', id: voice, voice } : null
+  }
+  if (id.startsWith('kokoro:') || id.startsWith('elevenlabs:')) return { provider: 'remote', id, voice: id }
+  return null
+}
+
+async function loadProviderModule() {
+  if (!providerModulePromise) {
+    providerModulePromise = (async () => {
+      // The repository keeps renderer/ and server/ side by side. The CPU
+      // image copies the renderer to /app/src and the provider to /app/server.
+      const candidates = [
+        new URL('../../server/src/speechProviders.js', import.meta.url),
+        new URL('../server/src/speechProviders.js', import.meta.url),
+      ]
+      const url = candidates.find((candidate) => existsSync(candidate))
+      if (!url) throw new Error('Remote speech provider is not available')
+      providerModule = await import(url.href)
+      return providerModule
+    })().catch((error) => {
+      providerModulePromise = null
+      throw error
+    })
+  }
+  return providerModulePromise
+}
+
 const assetCache = new Map()
 const voiceIndexes = new Map()
 let modelPromise = null
 let generationQueue = Promise.resolve()
+let providerModulePromise = null
+let providerModule = null
 
 export function abortError() {
   const error = new Error('Generation cancelled')
@@ -172,12 +207,18 @@ async function generate(model, text, voice, signal, onProgress) {
  * concurrently.
  */
 export function synthesizeSpeech(text, {
-  voice = 'reuben', signal, onProgress,
+  voice = 'reuben', signal, onProgress, fetchImpl, env, tts,
 } = {}) {
+  const parsed = parseRendererVoice(voice)
   const run = generationQueue.then(async () => {
     if (signal?.aborted) throw abortError()
+    if (!parsed) throw new Error(`Unknown narration voice: ${voice}`)
+    if (parsed.provider === 'remote') {
+      const providers = await loadProviderModule()
+      return providers.synthesizeProviderSpeech(text, { voice: parsed.id, signal, fetchImpl, env, tts })
+    }
     const model = await getModel()
-    return generate(model, text, voice, signal, onProgress)
+    return generate(model, text, parsed.voice, signal, onProgress)
   })
   generationQueue = run.catch(() => {})
   return run
@@ -186,6 +227,9 @@ export function synthesizeSpeech(text, {
 export function resetSpeechForTests() {
   modelPromise = null
   generationQueue = Promise.resolve()
+  providerModulePromise = null
+  providerModule?.resetProviderSpeechForTests()
+  providerModule = null
   assetCache.clear()
   voiceIndexes.clear()
 }

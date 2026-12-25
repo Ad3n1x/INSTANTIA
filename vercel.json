@@ -10,6 +10,12 @@
     "api/health.js": {
       "maxDuration": 30
     },
+    "api/voices.js": {
+      "maxDuration": 30
+    },
+    "api/speech.js": {
+      "maxDuration": 60
+    },
     "api/jobs.js": {
       "maxDuration": 60
     },

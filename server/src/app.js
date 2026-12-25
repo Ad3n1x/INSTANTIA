@@ -8,6 +8,8 @@ import { JobStore } from './store.js'
 import { fetchMeta } from './metadata.js'
 import { buildPlan } from './plan.js'
 import { normalizeUrl, parseJobInput, ValidationError } from './validation.js'
+import { listVoiceCatalog } from './voiceCatalog.js'
+import { encodeWav, synthesizeProviderSpeech } from './speechProviders.js'
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
 
@@ -55,6 +57,8 @@ export function createApp({
   artifactDir = config.artifactDir,
   workerToken = config.workerToken,
   requireWorkerAuth = config.requireWorkerAuth,
+  voiceCatalog = listVoiceCatalog,
+  speechSynthesizer = synthesizeProviderSpeech,
   logger = console,
 } = {}) {
   const app = express()
@@ -88,6 +92,27 @@ export function createApp({
   app.get('/api/health', (req, res) => {
     res.json({ ok: true, queue: store.mode, pipeline: 'hybrid', timestamp: new Date().toISOString() })
   })
+
+  app.get('/api/voices', asyncRoute(async (req, res) => {
+    res.set('cache-control', 'no-store')
+    res.json(await voiceCatalog())
+  }))
+
+  app.post('/api/speech', asyncRoute(async (req, res) => {
+    try {
+      const speech = await speechSynthesizer(req.body?.text, { voice: req.body?.voice })
+      const wav = encodeWav(speech.pcm, speech.sampleRate)
+      res.set('cache-control', 'no-store')
+      res.type('audio/wav').send(wav)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (/Unknown narration voice|Narration text/.test(message)) {
+        return res.status(400).json({ error: message.slice(0, 300) })
+      }
+      if (/not configured/.test(message)) return res.status(503).json({ error: message.slice(0, 300) })
+      return res.status(502).json({ error: 'Speech synthesis failed; try another voice or the on-device fallback' })
+    }
+  }))
 
   app.get('/api/meta', asyncRoute(async (req, res) => {
     const url = normalizeUrl(req.query.url)
