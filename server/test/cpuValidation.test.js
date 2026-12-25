@@ -17,6 +17,8 @@ test('CPU input keeps the five voices and disables GPU clips', () => {
   assert.equal(input.voice, 'maeve')
   assert.equal(input.options.aiClips, false)
   assert.equal(input.script, 'Hello.')
+  assert.equal(input.options.browserCapture, false)
+  assert.equal(parseCpuRenderInput({ url: 'https://example.com', browserCapture: true }).options.browserCapture, true)
   assert.throws(() => parseCpuRenderInput({ url: 'https://example.com', voice: 'unknown' }), /Unknown narration voice/)
   assert.throws(() => parseCpuRenderInput({ url: 'https://example.com', script: 'x'.repeat(12_001) }), /limited/)
 })

@@ -8,13 +8,21 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@sparticuz/chromium": "^158.0.1",
     "@vercel/blob": "^3.0.1",
     "@vercel/queue": "^0.12.1",
     "ipaddr.js": "^2.2.0",
     "phonon-tts": "^0.10.2",
+    "playwright-core": "^1.66.1",
     "sharp": "^0.35.6"
   },
   "engines": {
     "node": ">=22"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  },
+  "overrides": {
+    "minimatch": "11.0.23"
   }
 }

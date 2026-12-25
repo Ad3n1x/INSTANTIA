@@ -1,17 +1,15 @@
 """Bounded, public-page reading for the analysis worker.
 
-The reader deliberately uses only the Python standard library plus requests. It
-extracts visible text and metadata; it does not execute JavaScript or claim to
-read private, login-protected, or JavaScript-only content.
+The reader deliberately uses only the Python standard library. It extracts
+visible text and metadata; it does not execute JavaScript or claim to read
+private, login-protected, or JavaScript-only content.
 """
 
 from html.parser import HTMLParser
 import re
 from urllib.parse import urljoin, urlparse
 
-import requests
-
-from media import _validate_remote_url
+from media import fetch_public_bytes
 
 
 MAX_HTML_BYTES = 2 * 1024 * 1024
@@ -262,45 +260,19 @@ def _key_points(page, extra_pages=()):
 
 
 def fetch_html(url, cancel_check=None, max_bytes=MAX_HTML_BYTES):
-    """Fetch one public HTML document with bounded redirects and response size."""
-    current = url
-    for _ in range(5):
-        if cancel_check:
-            cancel_check()
-        parsed = urlparse(current)
-        if parsed.username or parsed.password:
-            raise ValueError('Page URLs must not include credentials')
-        _validate_remote_url(current)
-        response = requests.get(
-            current,
-            headers={'user-agent': 'URL2VIDEO-public-reader/1.1', 'accept': 'text/html,application/xhtml+xml'},
-            stream=True,
-            allow_redirects=False,
-            timeout=(10, 25),
-        )
-        try:
-            if response.is_redirect:
-                location = response.headers.get('location')
-                if not location:
-                    raise ValueError('Page redirect did not include a location')
-                current = urljoin(current, location)
-                continue
-            response.raise_for_status()
-            content_type = response.headers.get('content-type', '').lower()
-            if content_type and not (content_type.startswith('text/html') or content_type.startswith('application/xhtml+xml')):
-                raise ValueError(f'Unexpected page content type: {content_type}')
-            content = bytearray()
-            for chunk in response.iter_content(1024 * 128):
-                content.extend(chunk)
-                if len(content) > max_bytes:
-                    raise ValueError('Page HTML is too large')
-            if cancel_check:
-                cancel_check()
-            encoding = response.encoding or 'utf-8'
-            return current, content.decode(encoding, errors='replace')
-        finally:
-            response.close()
-    raise ValueError('Too many page redirects')
+    """Fetch one public HTML document with pinned DNS and bounded size."""
+    final_url, content, content_type = fetch_public_bytes(
+        url, max_bytes,
+        headers={'user-agent': 'URL2VIDEO-public-reader/1.1', 'accept': 'text/html,application/xhtml+xml'},
+        allowed_content_types=('text/html', 'application/xhtml+xml'),
+        timeout=25,
+        cancel_check=cancel_check,
+    )
+    encoding = 'utf-8'
+    match = re.search(r'charset=["\']?([^;"\'\s]+)', content_type, re.IGNORECASE)
+    if match:
+        encoding = match.group(1)
+    return final_url, content.decode(encoding, errors='replace')
 
 
 def analyze_public_page(url, cancel_check=None, include_profile=True, max_profile_posts=MAX_PROFILE_POSTS):

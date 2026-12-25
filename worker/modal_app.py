@@ -100,6 +100,9 @@ class Studio:
         env.update({
             'HOST': '0.0.0.0',
             'PORT': '8787',
+            'NODE_ENV': 'production',
+            'JOB_MAX_ATTEMPTS': '3',
+            'JOB_PROCESSING_TIMEOUT_MS': '1800000',
             'WEB_ORIGIN': '*',
             'REDIS_URL': 'redis://127.0.0.1:6379',
             'ARTIFACT_DIR': str(data / 'artifacts'),

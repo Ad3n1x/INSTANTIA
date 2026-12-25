@@ -110,7 +110,9 @@ export async function renderCpuJob(job, {
   if (job.analysis?.profile && job.analysis.profile.complete === false) {
     warnings.push('Profile coverage is incomplete; some public posts may be missing from this render.')
   }
-  const plan = buildPlan(job.meta, options, job.analysis)
+  const plan = Array.isArray(job.plan?.scenes) && job.plan.scenes.length
+    ? job.plan
+    : buildPlan(job.meta, options, job.analysis)
   if (!plan.scenes.length) throw new Error('The storyboard has no scenes')
   const width = plan.scenes[0].width
   const height = plan.scenes[0].height
@@ -123,6 +125,8 @@ export async function renderCpuJob(job, {
     await report(onProgress, 'generating_visuals', 8)
     const scenes = await prepareScenes(plan, job.meta, job.analysis, directory, {
       template: options.template, signal,
+      browserCapture: Boolean(options.browserCapture),
+      captureUrl: options.browserCapture ? (job.meta.url || job.analysis?.sourceUrl) : null,
       onProgress: (fraction) => report(onProgress, 'generating_visuals', 8 + fraction * 17),
     })
     warnings.push(...scenes.warnings)
@@ -157,7 +161,10 @@ export async function renderCpuJob(job, {
     await checkCancelled()
     await report(onProgress, 'encoding_mp4', 68)
     const outputPath = path.join(directory, 'video.mp4')
-    const filter = `fps=${FPS},scale=${width}:${height}:flags=lanczos,format=yuv420p,ass=${assPath}:fontsdir=${fontDirectory()}`
+    // A bounded CPU zoom/pan gives static captures and source images a real
+    // cinematic camera move. zoompan is deliberately clamped to zoom >= 1.
+    const camera = `zoompan=z='1.0+0.06*(0.5+0.5*sin(on/45))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${width}x${height}:fps=${FPS}`
+    const filter = `fps=${FPS},scale=${width}:${height}:flags=lanczos,${camera},format=yuv420p,ass=${assPath}:fontsdir=${fontDirectory()}`
     const args = [
       '-hide_banner', '-loglevel', 'warning', '-y',
       '-f', 'concat', '-safe', '0', '-i', concat,

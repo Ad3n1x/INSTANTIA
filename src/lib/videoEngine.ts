@@ -1,5 +1,6 @@
 import type { LinkMeta } from './urlTools'
 import { drawCaption } from './captions'
+import { createWebGLCompositor, type WebGLCompositor } from './webglCompositor'
 import {
   abortError,
   createCaptionCues,
@@ -57,11 +58,14 @@ export const ASPECTS: Record<AspectId, { w: number; h: number; label: string; hi
 }
 
 export interface Scene {
+  id?: string
   type: 'hook' | 'image' | 'text' | 'screenshot' | 'outro'
   title?: string
   body?: string
   image?: string | null
   kicker?: string
+  narration?: string
+  duration?: number
 }
 
 export function buildScenes(meta: LinkMeta): Scene[] {
@@ -283,6 +287,7 @@ export interface GenerateOptions {
   narration?: boolean
   music?: boolean
   voice?: NarrationVoiceId
+  scenes?: Scene[]
   signal?: AbortSignal
   onProgress: (pct: number) => void
   onAudioProgress?: AudioProgress
@@ -292,6 +297,7 @@ export interface GeneratedVideo {
   blob: Blob
   srt: string
   format: 'mp4' | 'webm'
+  compositor: 'webgl' | 'canvas'
   warning: string | null
 }
 
@@ -532,8 +538,14 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
     narration = true, music = true, voice = 'reuben', signal, onAudioProgress,
   } = opts
   const { w: W, h: H } = ASPECTS[aspect]
-  const scenes = buildScenes(meta)
-  const sceneDur = durationSec / scenes.length
+  const scenes = opts.scenes?.length ? opts.scenes : buildScenes(meta)
+  const sceneDurations = scenes.map((scene) => (
+    Number.isFinite(scene.duration) && Number(scene.duration) > 0
+      ? Number(scene.duration)
+      : durationSec / scenes.length
+  ))
+  const sceneStarts = sceneDurations.map((_, index) => sceneDurations
+    .slice(0, index).reduce((sum, duration) => sum + duration, 0))
   const script = opts.script?.trim() || defaultNarrationScript(meta, durationSec)
   const srt = createSrt(script, durationSec)
   const captions = createCaptionCues(script, durationSec)
@@ -544,6 +556,8 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
   canvas.height = H
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas not supported in this browser')
+  const compositor = createWebGLCompositor(W, H)
+  const renderCanvas = compositor?.canvas ?? canvas
 
   let audioContext: AudioContext | null = null
   try {
@@ -581,15 +595,24 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
       context: CanvasRenderingContext2D,
       width: number,
       height: number,
+      activeCompositor?: WebGLCompositor,
     ): FrameDrawer => (timestamp, requestFrame) => {
       const safeTimestamp = Math.max(0, Math.min(durationSec, timestamp))
-      const index = Math.min(scenes.length - 1, Math.floor(safeTimestamp / sceneDur))
-      const local = safeTimestamp - index * sceneDur
-      drawScene(context, scenes[index], template, width, height, local, sceneDur, images)
+      let index = scenes.length - 1
+      for (let sceneIndex = 0; sceneIndex < scenes.length; sceneIndex += 1) {
+        const end = sceneStarts[sceneIndex] + sceneDurations[sceneIndex]
+        if (safeTimestamp < end || sceneIndex === scenes.length - 1) {
+          index = sceneIndex
+          break
+        }
+      }
+      const local = Math.max(0, safeTimestamp - sceneStarts[index])
+      drawScene(context, scenes[index], template, width, height, local, sceneDurations[index], images)
       drawCaption(context, captions, safeTimestamp, width, height)
+      activeCompositor?.draw(context.canvas, safeTimestamp)
       requestFrame?.()
     }
-    const drawFrame = makeFrameDrawer(ctx, W, H)
+    const drawFrame = makeFrameDrawer(ctx, W, H, compositor ?? undefined)
     const renderProgress = (progress: number) => onProgress(wantsAudio ? 60 + progress * 0.4 : progress)
     let fallbackWarning: string | null = null
 
@@ -598,7 +621,7 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
       try {
         const { renderMp4 } = await import('./mp4Engine')
         const blob = await renderMp4({
-          canvas,
+          canvas: renderCanvas,
           drawFrame,
           durationSec,
           audio: prepared,
@@ -608,7 +631,10 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
         })
         if (!blob.size) throw new Error('The MP4 encoder returned an empty file')
         onProgress(100)
-        return { blob, srt, format: 'mp4', warning: prepared?.warning ?? null }
+        return {
+          blob, srt, format: 'mp4', compositor: compositor ? 'webgl' : 'canvas',
+          warning: prepared?.warning ?? null,
+        }
       } catch (error) {
         if ((error as Error)?.name === 'AbortError' || signal?.aborted) throw abortError()
         fallbackWarning = `MP4 encoding was unavailable (${error instanceof Error ? error.message : String(error)}); trying browser recording.`
@@ -618,7 +644,7 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
     // Some Chromium MediaRecorder builds emit audio-only MP4 above roughly
     // 640×360. Keep the high-quality WebCodecs path at full size, but use a
     // smaller aspect-correct canvas only for the compatibility recorder.
-    let recordingCanvas = canvas
+    let recordingCanvas = renderCanvas
     let recordingDrawFrame = drawFrame
     let recordingWarning: string | null = null
     const maxRecordingPixels = 230400
@@ -633,7 +659,7 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
       if (!compatibilityCtx) throw new Error('Canvas not supported in this browser')
       recordingCanvas = compatibilityCanvas
       recordingDrawFrame = makeFrameDrawer(compatibilityCtx, recordingW, recordingH)
-      recordingWarning = `Browser recording uses a ${recordingW}×${recordingH} canvas for compatibility.`
+      recordingWarning = `Browser recording uses a ${recordingW}×${recordingH} Canvas 2D canvas for compatibility${compositor ? '; WebGL compositing is not used on this fallback' : ''}.`
     }
 
     const result = await recordFallback({
@@ -650,9 +676,11 @@ export async function generateVideo(opts: GenerateOptions): Promise<GeneratedVid
       blob: result.blob,
       srt,
       format: result.format,
+      compositor: compositor && recordingCanvas === renderCanvas ? 'webgl' : 'canvas',
       warning: [fallbackWarning, recordingWarning, prepared?.warning].filter(Boolean).join(' ') || null,
     }
   } finally {
+    compositor?.dispose()
     if (audioContext) await audioContext.close().catch(() => {})
   }
 }

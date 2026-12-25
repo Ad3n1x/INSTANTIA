@@ -1,15 +1,15 @@
 import html
+import http.client
 import ipaddress
 import os
 from pathlib import Path
 import shlex
 import socket
+import ssl
 import struct
 import subprocess
 import zlib
 from urllib.parse import urljoin, urlparse
-
-import requests
 
 
 def run_command(command, input_text=None, cwd=None):
@@ -31,46 +31,151 @@ def render_command(template, replacements):
 
 
 def _validate_remote_url(url):
+    """Return validated socket addresses for the exact connection to use."""
     parsed = urlparse(url)
-    if parsed.scheme not in {'http', 'https'} or not parsed.hostname:
-        raise ValueError('Only public HTTP(S) asset URLs are allowed')
+    if (
+        parsed.scheme not in {'http', 'https'} or not parsed.hostname
+        or parsed.username or parsed.password
+    ):
+        raise ValueError('Only public HTTP(S) asset URLs without credentials are allowed')
     try:
-        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        addresses = socket.getaddrinfo(
+            parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80),
+            type=socket.SOCK_STREAM,
+        )
     except socket.gaierror as error:
         raise ValueError('Asset host could not be resolved') from error
+    validated = []
     for address in addresses:
         ip = ipaddress.ip_address(address[4][0].split('%')[0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        mapped = getattr(ip, 'ipv4_mapped', None)
+        if mapped:
+            ip = mapped
+        # is_global excludes private, loopback, link-local, reserved,
+        # multicast, unspecified, documentation, and benchmark ranges.
+        if not ip.is_global:
             raise ValueError('Private network asset URLs are not allowed')
+        validated.append((address[4][0].split('%')[0], address[0]))
+    if not validated:
+        raise ValueError('Asset host could not be resolved')
+    return validated
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, addresses, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._pinned_addresses = addresses
+
+    def _open_socket(self):
+        last_error = None
+        for address, family in self._pinned_addresses:
+            try:
+                connection = socket.socket(family, socket.SOCK_STREAM)
+                connection.settimeout(self.timeout)
+                connection.connect((address, self.port))
+                return connection
+            except OSError as error:
+                last_error = error
+                try:
+                    connection.close()
+                except (UnboundLocalError, OSError):
+                    pass
+        raise last_error or OSError('No validated addresses available')
+
+    def connect(self):
+        self.sock = self._open_socket()
+        if getattr(self, '_tunnel_host', None):
+            self._tunnel()
+
+
+class _PinnedHTTPSConnection(_PinnedHTTPConnection, http.client.HTTPSConnection):
+    def __init__(self, host, port, addresses, timeout):
+        http.client.HTTPSConnection.__init__(
+            self, host, port, timeout=timeout, context=ssl.create_default_context(),
+        )
+        self._pinned_addresses = addresses
+
+    def connect(self):
+        self.sock = self._open_socket()
+        if getattr(self, '_tunnel_host', None):
+            self._tunnel()
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+def _request_public(parsed, addresses, headers, timeout):
+    connection_class = _PinnedHTTPSConnection if parsed.scheme == 'https' else _PinnedHTTPConnection
+    connection = connection_class(
+        parsed.hostname, parsed.port or (443 if parsed.scheme == 'https' else 80),
+        addresses, timeout,
+    )
+    path = parsed.path or '/'
+    if parsed.params:
+        path += ';' + parsed.params
+    if parsed.query:
+        path += '?' + parsed.query
+    request_headers = {'accept-encoding': 'identity', **headers}
+    connection.request('GET', path, headers=request_headers)
+    return connection, connection.getresponse()
+
+
+def fetch_public_bytes(
+    url, max_bytes, headers=None, allowed_content_types=None,
+    timeout=60, cancel_check=None,
+):
+    """Fetch bounded bytes without a second, unpinned DNS resolution."""
+    current = url
+    for _ in range(5):
+        if cancel_check:
+            cancel_check()
+        addresses = _validate_remote_url(current)
+        parsed = urlparse(current)
+        connection = None
+        try:
+            connection, response = _request_public(
+                parsed, addresses, headers or {}, timeout,
+            )
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.getheader('location')
+                response.close()
+                if not location:
+                    raise ValueError('Asset redirect did not include a location')
+                current = urljoin(current, location)
+                continue
+            if response.status < 200 or response.status >= 300:
+                raise ValueError(f'Asset returned {response.status}')
+            content_type = response.getheader('content-type', '') or ''
+            normalized_type = content_type.lower()
+            if allowed_content_types and normalized_type and not any(
+                normalized_type.startswith(allowed) for allowed in allowed_content_types
+            ):
+                raise ValueError(f'Unexpected asset content type: {content_type}')
+            content = bytearray()
+            while True:
+                chunk = response.read(1024 * 256)
+                if not chunk:
+                    break
+                content.extend(chunk)
+                if len(content) > max_bytes:
+                    raise ValueError('Asset is too large')
+                if cancel_check:
+                    cancel_check()
+            return current, bytes(content), content_type
+        finally:
+            if connection is not None:
+                connection.close()
+    raise ValueError('Too many asset redirects')
 
 
 def download_file(url, destination, max_bytes=20 * 1024 * 1024):
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    current = url
-    for _ in range(4):
-        _validate_remote_url(current)
-        response = requests.get(current, stream=True, allow_redirects=False, timeout=(10, 60))
-        if response.is_redirect:
-            current = urljoin(current, response.headers['location'])
-            response.close()
-            continue
-        response.raise_for_status()
-        content_type = response.headers.get('content-type', '')
-        if content_type and not (content_type.startswith('image/') or content_type == 'application/octet-stream'):
-            response.close()
-            raise ValueError(f'Unexpected asset content type: {content_type}')
-        total = 0
-        with destination.open('wb') as handle:
-            for chunk in response.iter_content(1024 * 256):
-                total += len(chunk)
-                if total > max_bytes:
-                    response.close()
-                    raise ValueError('Asset is too large')
-                handle.write(chunk)
-        response.close()
-        return destination
-    raise ValueError('Too many asset redirects')
+    _, content, _ = fetch_public_bytes(
+        url, max_bytes,
+        headers={'user-agent': 'URL2VIDEO-worker/1.0', 'accept': 'image/*,application/octet-stream'},
+        allowed_content_types=('image/', 'application/octet-stream'),
+    )
+    destination.write_bytes(content)
+    return destination
 
 
 def write_placeholder_png(path, width, height, template='cinematic'):

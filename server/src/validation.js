@@ -33,6 +33,58 @@ export function normalizeUrl(value) {
   return parsed.toString()
 }
 
+const SCENE_TYPES = new Set(['hook', 'image', 'text', 'screenshot', 'outro'])
+const SCENE_ID = /^[A-Za-z0-9_-]{1,80}$/
+
+function sceneText(value, max, fallback = '') {
+  return String(value ?? fallback).replace(/\s+/g, ' ').trim().slice(0, max)
+}
+
+/** Validate an edited storyboard without trusting browser-supplied dimensions. */
+export function parseStoryboard(value, { aspect, durationSec }) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 12) {
+    throw new ValidationError('A storyboard must contain between 1 and 12 scenes')
+  }
+  const dimensions = { '16:9': [1280, 720], '9:16': [720, 1280], '1:1': [960, 960] }[aspect]
+  const ids = new Set()
+  const scenes = value.map((scene, index) => {
+    if (!scene || typeof scene !== 'object' || Array.isArray(scene)) {
+      throw new ValidationError(`Scene ${index + 1} is invalid`)
+    }
+    const id = scene.id == null ? `scene-${index + 1}` : sceneText(scene.id, 80)
+    if (!SCENE_ID.test(id) || ids.has(id)) throw new ValidationError(`Scene ${index + 1} has an invalid or duplicate ID`)
+    ids.add(id)
+    const duration = Number(scene.duration)
+    if (!Number.isInteger(duration) || duration < 1) {
+      throw new ValidationError(`Scene ${index + 1} duration must be a positive whole second`)
+    }
+    let image = null
+    if (scene.image !== undefined && scene.image !== null && scene.image !== '') {
+      if (typeof scene.image !== 'string') throw new ValidationError(`Scene ${index + 1} image must be a URL`)
+      image = normalizeUrl(scene.image)
+    }
+    const title = sceneText(scene.title, 240)
+    const body = sceneText(scene.body, 1200)
+    return {
+      id,
+      type: SCENE_TYPES.has(scene.type) ? scene.type : 'text',
+      title,
+      body,
+      narration: sceneText(scene.narration, 1200, body || title),
+      image,
+      prompt: sceneText(scene.prompt, 500, `Cinematic visual scene for ${title || body || 'the source page'}`),
+      duration,
+      width: dimensions[0],
+      height: dimensions[1],
+    }
+  })
+  const total = scenes.reduce((sum, scene) => sum + scene.duration, 0)
+  if (total !== durationSec) {
+    throw new ValidationError(`Scene durations must add up to ${durationSec} seconds`)
+  }
+  return scenes
+}
+
 export function parseJobInput(body = {}) {
   if (!body || typeof body !== 'object') throw new ValidationError('Invalid job payload')
   const url = normalizeUrl(body.url)
@@ -44,7 +96,7 @@ export function parseJobInput(body = {}) {
   if (!Number.isFinite(durationSec) || durationSec < 6 || durationSec > 60) {
     throw new ValidationError('Duration must be between 6 and 60 seconds')
   }
-  for (const key of ['aiClips', 'narration', 'music', 'includeProfile']) {
+  for (const key of ['aiClips', 'narration', 'music', 'includeProfile', 'browserCapture']) {
     if (body[key] !== undefined && typeof body[key] !== 'boolean') {
       throw new ValidationError(`${key} must be a boolean`)
     }
@@ -54,9 +106,11 @@ export function parseJobInput(body = {}) {
     && (typeof analysisJobId !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(analysisJobId))) {
     throw new ValidationError('Invalid analysis job reference')
   }
+  const scenes = body.scenes == null ? null : parseStoryboard(body.scenes, { aspect, durationSec: Math.round(durationSec) })
   return {
     url,
     analysisJobId: analysisJobId || null,
+    scenes,
     options: {
       template,
       aspect,
@@ -65,6 +119,7 @@ export function parseJobInput(body = {}) {
       narration: body.narration ?? true,
       music: body.music ?? false,
       includeProfile: body.includeProfile ?? true,
+      browserCapture: body.browserCapture ?? false,
     },
   }
 }

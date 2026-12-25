@@ -18,3 +18,23 @@ test('validates hybrid job options', () => {
   assert.throws(() => parseJobInput({ url: 'https://example.com', analysisJobId: '../bad' }), ValidationError)
   assert.throws(() => parseJobInput({ url: 'https://example.com', includeProfile: 'yes' }), ValidationError)
 })
+
+test('edited storyboards are bounded and have exact server-controlled timing', () => {
+  const input = parseJobInput({
+    url: 'https://example.com', durationSec: 6,
+    browserCapture: true,
+    scenes: [{ id: 'opening', type: 'hook', title: 'Edited title', body: 'Edited body', duration: 6 }],
+  })
+  assert.equal(input.options.browserCapture, true)
+  assert.equal(input.scenes[0].title, 'Edited title')
+  assert.equal(input.scenes[0].width, 1280)
+  assert.equal(input.scenes[0].height, 720)
+  assert.throws(() => parseJobInput({
+    url: 'https://example.com', durationSec: 6,
+    scenes: [{ id: 'opening', duration: 5 }],
+  }), /add up/)
+  assert.throws(() => parseJobInput({
+    url: 'https://example.com', durationSec: 6,
+    scenes: [{ id: 'opening', duration: 6, image: 'https://user:pass@example.com/private.jpg' }],
+  }), ValidationError)
+})

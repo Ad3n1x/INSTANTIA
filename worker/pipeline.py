@@ -39,6 +39,13 @@ class Pipeline:
     def update(self, job_id, **patch):
         return self.client.update(job_id, **patch)
 
+    def retry(self, job_id, error):
+        retry = getattr(self.client, 'retry', None)
+        if retry:
+            return retry(job_id, error=error)
+        # Lightweight test/client doubles may not implement the retry endpoint.
+        return self.update(job_id, status='failed', stage='failed', error=str(error)[:1000])
+
     def ensure_active(self, job_id):
         get_job = getattr(self.client, 'get', None)
         if not get_job:

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { extractPage, profileInfo, profileLinks, validatePublicUrl } from '../src/pageReader.js'
+import { Readable } from 'node:stream'
+import { extractPage, fetchPublicHtml, profileInfo, profileLinks, validatePublicUrl } from '../src/pageReader.js'
 import { ValidationError } from '../src/validation.js'
 
 test('extracts public metadata, text, images, and profile links', () => {
@@ -28,4 +29,24 @@ test('rejects private network URLs and credentials', async () => {
   await assert.rejects(validatePublicUrl('http://[::1]/'), ValidationError)
   await assert.rejects(validatePublicUrl('https://user:pass@example.com/'), ValidationError)
   await assert.rejects(validatePublicUrl('http://localhost/'), ValidationError)
+  await assert.rejects(validatePublicUrl('https://rebind.example/', {
+    lookupFn: async () => [{ address: '127.0.0.1', family: 4 }],
+  }), ValidationError)
+})
+
+test('page transport uses the addresses validated during DNS resolution', async () => {
+  let received
+  const response = Readable.from(['<html><body>Public page</body></html>'])
+  response.statusCode = 200
+  response.headers = { 'content-type': 'text/html; charset=utf-8' }
+  const result = await fetchPublicHtml('https://example.com/article', {
+    lookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    request: async (parsed, addresses) => {
+      received = { hostname: parsed.hostname, addresses }
+      return response
+    },
+  })
+  assert.match(result.html, /Public page/)
+  assert.equal(received.hostname, 'example.com')
+  assert.deepEqual(received.addresses, [{ address: '93.184.216.34', family: 4 }])
 })
