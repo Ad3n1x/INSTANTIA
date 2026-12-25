@@ -85,6 +85,15 @@ Authenticate the Modal CLI in your own environment, then run:
 
 Use the public API URL printed by Modal as `VITE_API_URL` for the frontend. The first generation downloads multi-gigabyte weights and can take a long time. Modal GPU usage requires an account and payment method. No Modal deployment has been performed from this sandbox because its CLI is not authenticated.
 
+### GitHub Actions deployment
+
+The repository includes `.github/workflows/deploy-modal.yml` for a manual, validated Modal deployment. After merging this branch into `main` (so GitHub can register the workflow), add these repository secrets under **Settings → Secrets and variables → Actions**:
+
+- `MODAL_TOKEN_ID`
+- `MODAL_TOKEN_SECRET`
+
+Then open **Actions → Deploy URL2VIDEO to Modal → Run workflow**. The workflow checks the credentials, runs the worker tests, deploys the app, and lists the deployed Modal apps. Do not commit or paste the token values. The workflow is manual so it does not start paid GPU deployments on every push.
+
 See [`worker/README.md`](worker/README.md) for the ComfyUI/Docker alternative and runtime configuration.
 
 ## API

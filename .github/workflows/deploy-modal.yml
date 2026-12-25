@@ -1,0 +1,53 @@
+name: Deploy URL2VIDEO to Modal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: url2video-modal-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Validate and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+
+      - name: Install Modal CLI and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install 'modal>=1.0,<2' 'requests>=2.32,<3'
+
+      - name: Check Modal credentials
+        run: |
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo 'Add MODAL_TOKEN_ID and MODAL_TOKEN_SECRET under repository Settings > Secrets and variables > Actions.'
+            exit 1
+          fi
+
+      - name: Validate worker
+        run: |
+          python -m py_compile worker/*.py
+          python -m unittest discover -s worker -p 'test_*.py'
+
+      - name: Deploy Modal app
+        run: modal deploy worker/modal_app.py
+
+      - name: List deployed Modal apps
+        run: modal app list
