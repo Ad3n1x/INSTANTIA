@@ -44,7 +44,7 @@ function ExplorerImage({ src, alt, className = '' }: ExplorerImageProps) {
 
 const STATUS_LABELS: Record<string, string> = {
   queued: 'Waiting for the bounded explorer',
-  processing: 'Capturing authorized public pages',
+  processing: 'Capturing public pages',
   failed: 'Exploration failed',
   canceled: 'Exploration canceled',
   completed: 'Evidence ready for review',
@@ -63,7 +63,7 @@ export default function ExplorerPanel({
       <div className="explorer-panel-head">
         <div>
           <h3 id="explorer-title"><Globe size={17} /> Website explorer</h3>
-          <p>Read a small, authorized public journey and review the evidence before editing a storyboard.</p>
+          <p>Read a bounded public journey on the requested website and review the evidence before editing a storyboard.</p>
         </div>
         <span className="mode-badge">Read only · no forms</span>
       </div>
@@ -71,7 +71,7 @@ export default function ExplorerPanel({
         <button type="button" className="btn-ghost" onClick={onExplore} disabled={busy || !url.trim()}>
           {exploring ? <><Loader2 size={15} className="spinner" /> Exploring…</> : <><MousePointerClick size={15} /> Explore this URL</>}
         </button>
-        {!apiAvailable && <span className="field-hint">The explorer job requires the Vercel Queue and CPU Daemon. Browser rendering remains available without it.</span>}
+        {!apiAvailable && <span className="field-hint">The explorer job requires a runtime with the Vercel Queue and CPU Daemon. Browser rendering remains available without it.</span>}
       </div>
       {error && <div className="error" role="alert">{error}</div>}
       {job && (

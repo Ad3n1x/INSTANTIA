@@ -116,8 +116,9 @@ export async function readPage(page, allowedOrigins, includeImages) {
 }
 
 /**
- * Explore only explicitly authorized public origins. Every browser request is
- * fetched by the bounded Node transport; forms are recorded but never sent.
+ * Explore a bounded public site. New read-only jobs derive their origin from
+ * the requested URL; legacy jobs may carry an explicit origin boundary. Every
+ * browser request is fetched by the bounded Node transport and forms are never sent.
  */
 export async function runWebsiteExplorer(job, {
   store = null,

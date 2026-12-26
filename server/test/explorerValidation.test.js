@@ -33,19 +33,22 @@ test('authenticated QuickCart input is explicit, bounded, and server-authorized'
   assert.throws(() => parseAuthorizedExplorerInput({ url: `${target}/app/orders`, mode: 'quickcart-seller', apiOrigin: api }, `${target}, ${api}`), /starting path/)
 })
 
-test('explorer authorization fails closed and cannot be supplied by the caller', () => {
-  assert.throws(
-    () => parseAuthorizedExplorerInput({ url: 'https://example.com' }, ''),
-    (error) => error.code === 'EXPLORER_NOT_CONFIGURED' && error.status === 503,
-  )
-  assert.throws(
-    () => parseAuthorizedExplorerInput({ url: 'https://example.com', authorizedOrigins: ['https://example.com'] }, 'https://allowed.example'),
-    (error) => error.code === 'EXPLORER_ORIGIN_NOT_ALLOWED' && error.status === 403,
-  )
+test('read-only explorer derives its origin and ignores caller or environment origins', () => {
   const result = parseAuthorizedExplorerInput(
     { url: 'https://example.com', authorizedOrigins: ['https://evil.example'] },
-    'https://example.com, https://allowed.example',
+    'https://allowed.example',
   )
-  assert.deepEqual(result.authorizedOrigins, ['https://example.com', 'https://allowed.example'])
+  assert.deepEqual(result.authorizedOrigins, ['https://example.com'])
   assert.equal(result.url, 'https://example.com/')
+  const other = parseAuthorizedExplorerInput({ url: 'https://other.example/path' }, '')
+  assert.deepEqual(other.authorizedOrigins, ['https://other.example'])
+
+  const seller = {
+    url: 'https://quick-cart-ad3n1x.vercel.app',
+    mode: 'quickcart-seller', apiOrigin: 'https://quickcart-api-f7x7.onrender.com',
+  }
+  assert.throws(
+    () => parseAuthorizedExplorerInput(seller, ''),
+    (error) => error.code === 'EXPLORER_NOT_CONFIGURED' && error.status === 503,
+  )
 })
