@@ -1,6 +1,6 @@
 import type { LinkMeta, PageAnalysis } from './urlTools'
 import type { Scene } from './videoEngine'
-import type { ExplorerJob, ExplorerJobInput } from './explorer'
+import { explorerLinkMeta, type ExplorerJob, type ExplorerJobInput } from './explorer'
 
 export interface HybridJob {
   id: string
@@ -17,6 +17,8 @@ export interface HybridJob {
   analysis?: PageAnalysis | null
   meta?: LinkMeta
   analysisJobId?: string | null
+  explorerJobId?: string | null
+  explorerJob?: ExplorerJob | null
   nextCursor?: string | null
   warnings?: string[]
 }
@@ -30,6 +32,7 @@ export interface HybridJobInput {
   narration: boolean
   music: boolean
   analysisJobId?: string | null
+  explorerJobId?: string | null
   includeProfile?: boolean
   analysis?: PageAnalysis | null
   script?: string | null
@@ -73,12 +76,19 @@ export async function createVercelRenderJob(input: HybridJobInput): Promise<Hybr
   return createHybridJob({ ...input, aiClips: false })
 }
 
+/** Analyze with the legacy reader by default; enable exploration only with a confirmed Daemon. */
 export async function createAnalysisJob(
   url: string,
   signal?: AbortSignal,
   onUpdate?: (job: HybridJob) => void,
   resumeCursor: string | null = null,
+  aspect: ExplorerJobInput['aspect'] = '16:9',
+  useWebsiteExplorer = false,
+  resumeExplorerJobId: string | null = null,
 ): Promise<HybridJob> {
+  if (vercelServerlessEnabled && useWebsiteExplorer) {
+    return createExploredAnalysisJob(url, signal, onUpdate, aspect, resumeExplorerJobId)
+  }
   if (vercelServerlessEnabled) {
     let cursor: string | null = resumeCursor
     const cursors = new Set<string>(resumeCursor ? [resumeCursor] : [])
@@ -113,7 +123,7 @@ export async function createAnalysisJob(
   return parseResponse(response) as Promise<HybridJob>
 }
 
-/** Start only the explicit read-only explorer mode from the Studio. */
+/** Start a read-only explorer job for the panel or Analyze flow. */
 export async function createExplorerJob(input: ExplorerJobInput, signal?: AbortSignal): Promise<ExplorerJob> {
   requireApi()
   const response = await fetch(apiUrl('/api/explore'), {
@@ -154,6 +164,55 @@ export async function waitForExplorerJob(
     }
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
+}
+
+function exploredAnalysisJob(job: ExplorerJob): HybridJob {
+  const meta = job.report ? explorerLinkMeta(job.report) : null
+  return {
+    id: job.id,
+    kind: 'analysis',
+    status: job.status,
+    stage: job.stage,
+    progress: job.progress,
+    error: job.error,
+    analysis: meta?.analysis ?? null,
+    meta: meta || undefined,
+    analysisJobId: null,
+    explorerJobId: job.id,
+    explorerJob: job,
+  }
+}
+
+/** Analyze the evidence captured by the same read-only explorer as the panel. */
+export async function createExploredAnalysisJob(
+  url: string,
+  signal?: AbortSignal,
+  onUpdate?: (job: HybridJob) => void,
+  aspect: ExplorerJobInput['aspect'] = '16:9',
+  resumeJobId: string | null = null,
+): Promise<HybridJob> {
+  let created: ExplorerJob
+  if (resumeJobId) {
+    created = await getExplorerJob(resumeJobId, signal)
+    if (created.url !== url) {
+      throw new Error('The retained exploration is no longer available for this URL')
+    }
+  } else {
+    created = await createExplorerJob({
+      url, aspect, maxPages: 3, maxDepth: 1, viewport: 'desktop', includeImages: true,
+    }, signal)
+  }
+  onUpdate?.(exploredAnalysisJob(created))
+  // The job can finish between the retained status snapshot and this retry.
+  // Consume that completed report instead of rejecting it as no longer active.
+  const job = created.status === 'completed' ? created : await waitForExplorerJob(
+    created.id,
+    (update) => onUpdate?.(exploredAnalysisJob(update)),
+    signal,
+  )
+  const meta = job.report ? explorerLinkMeta(job.report) : null
+  if (!meta?.analysis) throw new Error('Website exploration finished without readable analysis')
+  return { ...exploredAnalysisJob(job), meta, analysis: meta.analysis }
 }
 
 export async function getHybridJob(id: string, signal?: AbortSignal): Promise<HybridJob> {

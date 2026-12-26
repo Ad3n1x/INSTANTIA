@@ -53,6 +53,7 @@ export interface ExplorerReport {
 export interface ExplorerJob {
   id: string
   kind: 'explore'
+  url?: string
   status: 'queued' | 'processing' | 'failed' | 'canceled' | 'completed'
   stage: string
   progress: number
@@ -150,4 +151,17 @@ export function explorerStoryboard(report: ExplorerReport, requestedDuration: nu
 
 export function explorerSceneCount(report: ExplorerReport | null | undefined): number {
   return Array.isArray(report?.plan?.scenes) ? report.plan.scenes.length : 0
+}
+
+export function canResumeExplorerJob(job: ExplorerJob | null | undefined, url: string): boolean {
+  return Boolean(job?.url === url && (job.status === 'queued' || job.status === 'processing'))
+}
+
+/** A completed report can also supply analysis when Analyze is used afterwards. */
+export function canReuseExplorerJob(job: ExplorerJob | null | undefined, url: string): boolean {
+  return Boolean(job?.url === url && ['queued', 'processing', 'completed'].includes(job.status))
+}
+
+export function isExplorerTimeout(error: unknown): boolean {
+  return error instanceof Error && /Website exploration timed out/.test(error.message)
 }

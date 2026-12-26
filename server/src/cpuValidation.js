@@ -9,7 +9,7 @@ const list = (value, max, itemMax = 300) => Array.isArray(value)
   ? value.map((item) => text(item, itemMax)).filter(Boolean).slice(0, max)
   : []
 
-function likelyProfile(value) {
+export function likelyProfile(value) {
   try {
     const url = new URL(value)
     const host = url.hostname.replace(/^www\./, '').toLowerCase()

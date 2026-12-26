@@ -28,6 +28,18 @@ test('API supports the complete worker job lifecycle', async (t) => {
   assert.equal((await metaResponse.json()).title, 'Example')
   const invalidMetaResponse = await fetch(`${base}/api/meta?url=`)
   assert.equal(invalidMetaResponse.status, 400)
+  const explorerResponse = await fetch(`${base}/api/jobs`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com', explorerJobId: 'explorer-1' }),
+  })
+  assert.equal(explorerResponse.status, 400)
+  assert.match((await explorerResponse.json()).error, /Vercel CPU Daemon/)
+  const explorerRouteResponse = await fetch(`${base}/api/explore`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://example.com', mode: 'read-only' }),
+  })
+  assert.equal(explorerRouteResponse.status, 503)
+  assert.equal((await explorerRouteResponse.json()).code, 'EXPLORER_NOT_CONFIGURED')
 
   const createdResponse = await fetch(`${base}/api/jobs`, {
     method: 'POST', headers: { 'content-type': 'application/json' },

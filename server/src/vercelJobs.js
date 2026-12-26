@@ -6,6 +6,7 @@ import { analyzeVercel, publicAnalysis } from './vercelAnalysis.js'
 import { parseCpuRenderInput, sanitizeAnalysis, validateCompleteAnalysis } from './cpuValidation.js'
 import { ValidationError } from './validation.js'
 import { readAnalysisReceipt } from './analysisReceipts.js'
+import { readExplorerAnalysis } from './explorerAnalysis.js'
 import { isReadOnlyExplorerJob, publicExplorerInput, publicExplorerReport } from './explorerResponse.js'
 
 export const RENDER_QUEUE_TOPIC = process.env.RENDER_QUEUE_TOPIC || 'url2video-render'
@@ -79,17 +80,24 @@ export async function createVercelRenderJob(body, {
   queueFactory = createRenderQueue, analyze = analyzeVercel,
 } = {}) {
   // Analysis is evidence, not a browser-supplied rendering option. Always
-  // discard body.analysis and use either a completed server receipt or a fresh
-  // server-side analysis. This prevents forged profile.complete/sourceUrl claims.
+  // discard body.analysis and use a completed analysis receipt, a separately
+  // validated read-only explorer reference, or fresh server-side analysis.
+  // This prevents forged profile.complete/sourceUrl claims.
   const input = parseCpuRenderInput({ ...body, analysis: undefined }, { requireProfileAnalysis: false })
   let analysis = null
   let analysisState = null
-  let analysisJobId = null
-  if (input.analysisJobId) {
+  let analysisReceiptId = null
+  let explorerJobId = null
+  if (input.explorerJobId) {
+    const reference = await readExplorerAnalysis(store, input.explorerJobId, input.url)
+    analysisState = reference.state
+    analysis = sanitizeAnalysis(reference.state.analysis)
+    explorerJobId = reference.job.id
+  } else if (input.analysisJobId) {
     const receipt = await readAnalysisReceipt(store, input.analysisJobId, input.url, { mode: 'render' })
     analysisState = receipt.state
     analysis = sanitizeAnalysis(receipt.state.analysis)
-    analysisJobId = receipt.id
+    analysisReceiptId = receipt.id
   } else {
     const result = await analyze({ url: input.url, options: input.options })
     analysisState = result.state
@@ -109,7 +117,7 @@ export async function createVercelRenderJob(body, {
     createdAt: now, updatedAt: now, url: input.url, options: input.options,
     meta, analysis, script: input.script, voice: input.voice,
     plan: input.scenes ? { scenes: input.scenes, language: 'en', version: 3 } : null,
-    analysisJobId, analysisOnly: false,
+    analysisJobId: analysisReceiptId, explorerJobId, analysisOnly: false,
   }
   try {
     await store.put(job)

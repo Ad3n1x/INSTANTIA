@@ -102,14 +102,21 @@ export function parseJobInput(body = {}) {
     }
   }
   const analysisJobId = body.analysisJobId
-  if (analysisJobId !== undefined && analysisJobId !== null
-    && (typeof analysisJobId !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(analysisJobId))) {
-    throw new ValidationError('Invalid analysis job reference')
+  const explorerJobId = body.explorerJobId
+  for (const [value, label] of [[analysisJobId, 'analysis'], [explorerJobId, 'explorer']]) {
+    if (value !== undefined && value !== null
+      && (typeof value !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(value))) {
+      throw new ValidationError(`Invalid ${label} job reference`)
+    }
+  }
+  if (analysisJobId && explorerJobId) {
+    throw new ValidationError('Choose either an analysis receipt or an explorer job, not both')
   }
   const scenes = body.scenes == null ? null : parseStoryboard(body.scenes, { aspect, durationSec: Math.round(durationSec) })
   return {
     url,
     analysisJobId: analysisJobId || null,
+    explorerJobId: explorerJobId || null,
     scenes,
     options: {
       template,
