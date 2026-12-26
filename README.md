@@ -63,11 +63,11 @@ Safe creative variations provide hook-focused pacing and alternative visual temp
 5. Deploy a **production** or custom environment. The included `vercel.json` declares one `cpu_renderer` Daemon in `iad1`, using the repository-root Docker context and `Dockerfile.cpu`, 2 GiB memory, and a port-8080 `/health` probe. The image copies the pinned `public/phonon` assets to `/app/assets/phonon` and installs Chromium plus its Linux runtime libraries. Chromium capture is opt-in and may require increasing the Daemon to 4 GiB or more; review the memory and cost implications before enabling it. Hobby currently permits 1 GiB or 2 GiB Daemon instances; a continuously running 2 GiB instance also consumes the documented monthly Provisioned Memory quota.
 6. Verify `/api/health`, then submit a render and poll its status. The Daemon stores progress in Blob and acknowledges queue deliveries only after processing. Long renders are not expected to fit in one standard Function invocation.
 
-Daemons do not support Preview deployments, inbound HTTP/TCP traffic, persistent local storage, autoscaling, or `vercel dev` in the current beta. Use production/custom environments for live Daemon testing and run the image locally for development. Large MP4 and SRT files are stored in Blob, not returned as JSON Function responses. Downloads use short-lived, pathname-scoped signed URLs; the app routes do not expose store credentials.
+Daemons do not support Preview deployments, inbound HTTP/TCP traffic, persistent local storage, autoscaling, or `vercel dev` in the current beta. Use production/custom environments for live Daemon testing and run the image locally for development. `/api/health` reports `VERCEL_ENV` and `cpuDaemonSupported`; the Studio probes that endpoint and uses its browser renderer when a Daemon is unavailable, so Preview remains usable instead of forcing a failing server render. Set `CPU_DAEMON_ENABLED=1` or `0` only when a custom runtime needs an explicit override. Large MP4 and SRT files are stored in Blob, not returned as JSON Function responses. Downloads use short-lived, pathname-scoped signed URLs; the app routes do not expose store credentials.
 
-### Website explorer and authorized QuickCart journey
+### Universal read-only website explorer
 
-`POST /api/explore` creates a durable `kind: "explore"` job on the existing render Queue and CPU Daemon. Set `EXPLORER_ALLOWED_ORIGINS` to an explicit comma-separated HTTP(S) origin allowlist; requests fail closed when it is unset or when the target origin is not listed. Read-only input accepts `url`, `maxPages` (1–5), `maxDepth` (0–2), `viewport` (`desktop`, `tablet`, or `mobile`), and `includeImages`.
+`POST /api/explore` creates a durable `kind: "explore"` job on the existing render Queue and CPU Daemon when the current runtime supports them. Read-only mode accepts any public HTTP(S) URL; the server derives a single-site origin boundary from that URL instead of requiring `EXPLORER_ALLOWED_ORIGINS` or trusting a caller-supplied allowlist. Read-only input accepts `url`, `maxPages` (1–5), `maxDepth` (0–2), `viewport` (`desktop`, `tablet`, or `mobile`), and `includeImages`. Credentials, private network addresses, non-GET/HEAD requests, and form submissions remain blocked.
 
 The read-only explorer uses isolated Chromium contexts, DNS-pinned bounded GET/HEAD requests, origin checks on every redirect, a 250-request/16 MiB resource budget, and viewport-only screenshots capped at 4 MiB. It records visible text, headings, links, controls, forms, and same-origin images without submitting forms or reading form values. The Studio's **Website explorer** panel starts the job with the selected aspect ratio, shows source-linked evidence, and can load the reusable plan into the existing editable storyboard for human review. The completed job at `GET /api/jobs/:id` contains an allowlisted evidence report and storyboard plan; raw page text, form definitions, authenticated input/reports, and signed Blob URLs are not returned. Screenshots use scoped URLs at `GET /api/jobs/:id/explorer/:page`, and authenticated journey captures are not served by that route.
 
@@ -86,7 +86,9 @@ npm run test:quickcart-fixture -- --output /tmp/quickcart-fixture
 npm run test:quickcart-fixture -- --video
 ```
 
-#### Opt-in authenticated QuickCart seller journey
+#### Legacy opt-in authenticated QuickCart seller journey
+
+This separately keyed flow is not needed for universal read-only exploration and is not an app integration.
 
 The `quickcart-seller` mode is an explicit, separately authorized increment for a dedicated test account. It is not enabled by read-only exploration. The request must include `mode: "quickcart-seller"`, the QuickCart `url`, its exact `apiOrigin`, and explicit `createStore`, `createProduct`, and `createVideo` choices. The public API requires the server-side `QUICKCART_JOURNEY_KEY` and an `x-url2video-journey-key` request header; the key is never accepted as job input or returned in job state.
 
@@ -168,7 +170,7 @@ The Modal recipe requests an A100-80GB and mounts a persistent Modal Volume. It 
 | `GET` | `/api/meta?url=…` | Return basic link metadata for the studio |
 | `POST` | `/api/analyze` | Read a bounded public page/profile; pass `cursor` to resume |
 | `POST` | `/api/jobs` | Create a validated Vercel CPU render job |
-| `POST` | `/api/explore` | Create an authorized read-only or explicitly keyed QuickCart seller journey job |
+| `POST` | `/api/explore` | Create a universal read-only explorer job, or a separately keyed legacy seller journey |
 | `GET` | `/api/jobs/:id/explorer/:page` | Download a private explorer screenshot |
 | `GET` | `/api/voices` | List local voices and, when configured, ElevenLabs account voices |
 | `POST` | `/api/speech` | Synthesize Kokoro/ElevenLabs narration as mono WAV |
@@ -176,7 +178,7 @@ The Modal recipe requests an A100-80GB and mounts a persistent Modal Volume. It 
 | `POST` | `/api/jobs/:id/cancel` | Cancel a queued/active job |
 | `GET` | `/api/jobs/:id/download` | Download the completed MP4 (signed redirect on Vercel) |
 | `GET` | `/api/jobs/:id/captions` | Download the SRT captions (signed redirect on Vercel) |
-| `GET` | `/api/health` | API, storage, renderer, and queue health |
+| `GET` | `/api/health` | API, storage, queue, environment, and CPU-Daemon capability health |
 
 The legacy `/api/worker/claim`, `/api/worker/jobs/:id`, and `/api/worker/jobs/:id/retry` routes belong only to the authenticated Redis/worker deployment. Claims use ownership tokens and stale-claim recovery; public job responses omit those tokens. The Vercel Daemon instead polls `url2video-render` directly.
 

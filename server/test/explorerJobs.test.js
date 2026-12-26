@@ -13,7 +13,7 @@ async function fixture(t) {
   return new VercelJobStore({ localDir: directory })
 }
 
-test('explorer creation authorizes the origin and publishes only its job ID', async (t) => {
+test('explorer creation derives the origin and publishes only its job ID', async (t) => {
   const store = await fixture(t)
   const messages = []
   let receivedToken
@@ -52,15 +52,18 @@ test('a completed default read-only job returns its sanitized report to the Stud
   assert.equal(result.report.formSubmissions, 0)
 })
 
-test('explorer creation rejects an unauthorized origin without enqueueing', async (t) => {
+test('read-only explorer creation accepts any public origin without trusting caller origins', async (t) => {
   const store = await fixture(t)
   let sent = false
-  await assert.rejects(createVercelExplorerJob({ url: 'https://evil.example' }, {
+  const created = await createVercelExplorerJob({
+    url: 'https://other.example/path', authorizedOrigins: ['https://evil.example'],
+  }, {
     store,
     allowedOrigins: 'https://example.com',
-    queue: { send: async () => { sent = true } },
-  }), /not in the explorer authorization/)
-  assert.equal(sent, false)
+    queue: { send: async () => { sent = true; return { messageId: 'message-explorer' } } },
+  })
+  assert.equal(sent, true)
+  assert.deepEqual((await store.get(created.id)).authorizedOrigins, ['https://other.example'])
 })
 
 test('explorer queue failure is recorded as a failed job', async (t) => {

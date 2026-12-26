@@ -2,6 +2,7 @@ import { ASPECT_IDS, normalizeUrl, ValidationError } from './validation.js'
 import {
   assertExplorerAuthorized,
   explorerViewport,
+  normalizeOrigin,
   parseAllowedOrigins,
 } from '../../renderer/src/explorerPolicy.js'
 import { parseQuickCartJourneyInput, quickCartPublicPath } from '../../renderer/src/quickCartPolicy.js'
@@ -48,18 +49,21 @@ export function parseExplorerInput(body = {}) {
 }
 
 /**
- * Authorization is server-owned. Callers cannot supply an allowlist in the
- * request body, and an unconfigured explorer fails closed.
+ * Read-only exploration works for any public HTTP(S) URL. Its single-site
+ * boundary is derived by the server from the requested URL, never from the
+ * request body or an environment-specific QuickCart allowlist. The separately
+ * keyed legacy seller journey still requires explicit server-owned origins.
  */
 export function parseAuthorizedExplorerInput(body, allowedOrigins) {
   const input = parseExplorerInput(body)
+  if (input.mode === 'read-only') {
+    return { ...input, authorizedOrigins: [normalizeOrigin(input.url)] }
+  }
   const origins = parseAllowedOrigins(allowedOrigins)
   assertExplorerAuthorized(input.url, origins)
-  if (input.mode === 'quickcart-seller') {
-    assertExplorerAuthorized(input.apiOrigin, origins)
-    if (!quickCartPublicPath(new URL(input.url).pathname)) {
-      throw new ValidationError('The QuickCart starting path is not allowed')
-    }
+  assertExplorerAuthorized(input.apiOrigin, origins)
+  if (!quickCartPublicPath(new URL(input.url).pathname)) {
+    throw new ValidationError('The QuickCart starting path is not allowed')
   }
   return { ...input, authorizedOrigins: origins }
 }

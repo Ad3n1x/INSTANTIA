@@ -16,6 +16,7 @@ import {
 import { explorerLinkMeta, explorerSceneCount, explorerStoryboard, type ExplorerJob } from './lib/explorer'
 import ExplorerPanel from './components/ExplorerPanel'
 import QualityPanel from './components/QualityPanel'
+import { canUseVercelCpu } from './lib/runtime'
 import { createCreativeVariations, inspectStoryboard, type CreativeVariation } from './lib/quality'
 import { defaultNarrationScript } from './lib/narration'
 import {
@@ -125,6 +126,8 @@ export default function App() {
   const [storyboard, setStoryboard] = useState<EditableScene[]>([])
   const [browserCapture, setBrowserCapture] = useState(false)
   const [renderMode, setRenderMode] = useState<'hybrid' | 'browser'>(hybridApiEnabled && !vercelServerlessEnabled ? 'hybrid' : 'browser')
+  const [cpuDaemonChecked, setCpuDaemonChecked] = useState(!vercelServerlessEnabled)
+  const [cpuDaemonAvailable, setCpuDaemonAvailable] = useState(false)
   const [audioWarning, setAudioWarning] = useState<string | null>(null)
   const [compositor, setCompositor] = useState<'webgl' | 'canvas' | null>(null)
   const [progress, setProgress] = useState(0)
@@ -147,6 +150,8 @@ export default function App() {
   const busy = phase === 'loading-meta' || phase === 'generating' || explorerBusy
   const speechApiAvailable = hybridApiEnabled || vercelServerlessEnabled
   const useHybrid = hybridApiEnabled && !vercelServerlessEnabled && renderMode === 'hybrid'
+  const useVercelCpu = vercelServerlessEnabled && cpuDaemonAvailable
+  const runtimeChecking = vercelServerlessEnabled && !cpuDaemonChecked
   const visibleScript = meta && !scriptDirty ? defaultNarrationScript(meta, duration) : script
   const previewFallbackImage = meta?.screenshot ? mediaUrl(meta.screenshot) : null
   const previewImage = meta?.image || previewFallbackImage
@@ -178,6 +183,35 @@ export default function App() {
     if (captionsUrl?.startsWith('blob:')) URL.revokeObjectURL(captionsUrl)
   }, [captionsUrl])
   useEffect(() => { inputRef.current?.focus() }, [])
+  useEffect(() => {
+    if (!vercelServerlessEnabled) {
+      setCpuDaemonChecked(true)
+      return
+    }
+    let active = true
+    const controller = new AbortController()
+    setCpuDaemonChecked(false)
+    setCpuDaemonAvailable(false)
+    const checkRuntime = async () => {
+      try {
+        const response = await fetch(apiUrl('/api/health'), { signal: controller.signal, cache: 'no-store' })
+        const health = await response.json().catch(() => null) as {
+          ok?: boolean
+          cpuDaemonSupported?: boolean
+        } | null
+        if (active) setCpuDaemonAvailable(response.ok && canUseVercelCpu(health))
+      } catch (error) {
+        if (active && (error as Error)?.name !== 'AbortError') setCpuDaemonAvailable(false)
+      } finally {
+        if (active) setCpuDaemonChecked(true)
+      }
+    }
+    void checkRuntime()
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
   useEffect(() => {
     if (!speechApiAvailable) return
     let active = true
@@ -299,8 +333,8 @@ export default function App() {
   }, [duration, stopExplorer])
 
   const startExplorer = useCallback(async (raw: string) => {
-    if (!vercelServerlessEnabled) {
-      setExplorerError('Website exploration requires the Vercel Queue and CPU Daemon. You can still use the browser Studio.')
+    if (!useVercelCpu) {
+      setExplorerError('Website exploration requires a runtime with the Vercel Queue and CPU Daemon. You can still use the browser Studio.')
       return
     }
     const url = normalizeUrl(raw)
@@ -337,7 +371,7 @@ export default function App() {
       }
       if (explorerJobRef.current === jobId) explorerJobRef.current = null
     }
-  }, [stopExplorer, aspect])
+  }, [stopExplorer, aspect, useVercelCpu])
 
   const applyExplorer = () => {
     const report = explorerJob?.status === 'completed' ? explorerJob.report : null
@@ -428,18 +462,18 @@ export default function App() {
     generationController.current = controller
     let hybridJobId: string | null = null
     try {
-      if (useHybrid || vercelServerlessEnabled) {
+      if (useHybrid || useVercelCpu) {
         const jobInput = {
           url: meta.url, template: templateId, aspect, durationSec: duration,
-          aiClips: vercelServerlessEnabled ? false : aiClips, narration, music,
-          analysisJobId: vercelServerlessEnabled ? analysisReceiptId : analysisJobId,
+          aiClips: useVercelCpu ? false : aiClips, narration, music,
+          analysisJobId: useVercelCpu ? analysisReceiptId : analysisJobId,
           includeProfile: true,
-          script: vercelServerlessEnabled ? (scriptDirty ? script : visibleScript) : undefined,
+          script: useVercelCpu ? (scriptDirty ? script : visibleScript) : undefined,
           voice,
           scenes: storyboard,
-          browserCapture: vercelServerlessEnabled ? browserCapture : false,
+          browserCapture: useVercelCpu ? browserCapture : false,
         }
-        const job = vercelServerlessEnabled
+        const job = useVercelCpu
           ? await createVercelRenderJob(jobInput)
           : await createHybridJob(jobInput)
         hybridJobId = job.id
@@ -532,13 +566,13 @@ export default function App() {
           <div className="hero-badge"><Sparkles size={13} /> Paste a link. Get a video.</div>
           <h1>Turn <span className="grad">any URL</span> into a<br />watchable video</h1>
           <p>
-            {vercelServerlessEnabled
+            {useVercelCpu
               ? 'Paste a public link. Vercel analyzes the page and public profile coverage, then a CPU Daemon renders server-side narration, captions, music, and the MP4.'
               : useHybrid
                 ? 'Paste a link and our hybrid pipeline will storyboard it, generate AI clips on a GPU worker, add narration and captions, and encode a polished MP4.'
-                : hybridApiEnabled
+                : hybridApiEnabled && !vercelServerlessEnabled
                   ? 'Paste a link and create a narrated, captioned video in your browser. You can switch to the remote Hybrid GPU pipeline above.'
-                  : 'Paste a link and create a narrated, captioned video in your browser with selectable voices and optional music.'}
+                  : 'Paste a public link and create a narrated, captioned video in your browser. Server rendering is used when the current environment supports it.'}
           </p>
 
           <form className="urlbar" onSubmit={onSubmit}>
@@ -591,7 +625,7 @@ export default function App() {
           busy={busy}
           exploring={explorerBusy}
           error={explorerError}
-          apiAvailable={vercelServerlessEnabled}
+          apiAvailable={useVercelCpu}
           onExplore={() => { void startExplorer(input) }}
           onApply={applyExplorer}
         />
@@ -673,7 +707,10 @@ export default function App() {
           {/* RIGHT — controls + result */}
           <div className="panel">
             <h3><Clapperboard size={17} /> Video studio</h3>
-            <div className="mode-badge">{vercelServerlessEnabled ? 'Vercel CPU Daemon + FFmpeg' : useHybrid ? 'Hybrid GPU pipeline' : 'Browser renderer · WebGL / Canvas'}</div>
+            <div className="mode-badge">{runtimeChecking ? 'Detecting render runtime…' : useVercelCpu ? 'Vercel CPU Daemon + FFmpeg' : useHybrid ? 'Hybrid GPU pipeline' : 'Browser renderer · WebGL / Canvas'}</div>
+            {vercelServerlessEnabled && cpuDaemonChecked && !cpuDaemonAvailable && (
+              <div className="field-hint">Server rendering is unavailable in this environment; using the browser renderer.</div>
+            )}
             {profileIncomplete && <div className="warning">This public profile has incomplete coverage. Resume analysis pagination before generating its video.</div>}
             {hybridApiEnabled && !vercelServerlessEnabled && (
               <>
@@ -688,7 +725,7 @@ export default function App() {
                 </div>
               </>
             )}
-            {vercelServerlessEnabled
+            {useVercelCpu
               ? <div className="field-hint">The Daemon uses source images, optional routed Chromium capture, or designed placeholders, with bounded CPU camera movement, server-side Phonon CPU narration, optional music, burned-in captions, and FFmpeg H.264/AAC encoding. AI clips are not run on CPU.</div>
               : !useHybrid && <div className="field-hint">WebCodecs MP4 with WebGL camera compositing when available and an explicitly labeled Canvas 2D/MediaRecorder fallback. Narration and music are mixed into the audio track.</div>}
 
@@ -745,7 +782,7 @@ export default function App() {
               )}
               <label><input type="checkbox" checked={narration} onChange={(e) => setNarration(e.target.checked)} disabled={busy} /> Narration</label>
               <label><input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} disabled={busy} /> Music</label>
-              {vercelServerlessEnabled && (
+              {useVercelCpu && (
                 <label><input type="checkbox" checked={browserCapture} onChange={(e) => setBrowserCapture(e.target.checked)} disabled={busy} /> Chromium capture</label>
               )}
             </div>
@@ -776,7 +813,7 @@ export default function App() {
                 </select>
                 <div className="field-hint">
                   {selectedVoiceOption?.description || 'Choose a narration voice'} · {selectedVoiceOption?.provider === 'phonon'
-                    ? (vercelServerlessEnabled ? 'server-side Phonon narration' : 'on-device Phonon narration')
+                    ? (useVercelCpu ? 'server-side Phonon narration' : 'on-device Phonon narration')
                     : 'server-side narration'}
                 </div>
                 {voiceCatalogNotice && <div className="field-hint">{voiceCatalogNotice}</div>}
@@ -796,7 +833,7 @@ export default function App() {
                   disabled={busy}
                   aria-label="Narration script"
                 />
-                <div className="field-hint">{vercelServerlessEnabled
+                <div className="field-hint">{useVercelCpu
                   ? 'Edit the generated script or use the default. The Vercel Daemon synthesizes this script server-side with the selected voice, then adds optional music and burned-in plus SRT captions.'
                   : 'Edit the generated script or use the default. Narration uses the selected voice, with optional music and burned-in plus SRT captions. If the selected voice is unavailable, the built-in compatibility voice is used.'}</div>
               </>
@@ -929,7 +966,7 @@ export default function App() {
           <div className="how-card">
             <div className="num">3</div>
             <h4>Render and download</h4>
-            <p>{vercelServerlessEnabled
+            <p>{useVercelCpu
               ? 'The Vercel Daemon polls the render queue, synthesizes narration on the CPU, and uses FFmpeg to assemble source imagery or placeholders, music, captions, and the final MP4.'
               : useHybrid
                 ? 'The queued worker generates visuals and narration from the reviewed plan, then HyperFrames/FFmpeg assemble the final MP4.'
@@ -972,7 +1009,7 @@ export default function App() {
           )}
         </section>
 
-        <footer>{vercelServerlessEnabled
+        <footer>{useVercelCpu
           ? 'URL2VIDEO — Vercel CPU Daemon + server-side narration + FFmpeg. Large MP4 and SRT artifacts are stored outside Function responses.'
           : useHybrid
             ? 'URL2VIDEO — hybrid AI + motion-graphics pipeline. GPU rendering runs on your configured worker.'
