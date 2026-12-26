@@ -69,7 +69,11 @@ export default function ExplorerPanel({
       </div>
       <div className="explorer-actions">
         <button type="button" className="btn-ghost" onClick={onExplore} disabled={busy || !url.trim()}>
-          {exploring ? <><Loader2 size={15} className="spinner" /> Exploring…</> : <><MousePointerClick size={15} /> Explore this URL</>}
+          {exploring
+            ? <><Loader2 size={15} className="spinner" /> Exploring…</>
+            : job && (job.status === 'queued' || job.status === 'processing')
+              ? <><MousePointerClick size={15} /> Check exploration again</>
+              : <><MousePointerClick size={15} /> Explore this URL</>}
         </button>
         {!apiAvailable && <span className="field-hint">The explorer job requires a runtime with the Vercel Queue and CPU Daemon. Browser rendering remains available without it.</span>}
       </div>

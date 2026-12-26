@@ -5,7 +5,7 @@ import {
   Youtube, FileText, Globe, Video, Zap, MousePointerClick,
 } from 'lucide-react'
 import {
-  fetchMeta, normalizeUrl, youtubeEmbed, type LinkMeta,
+  fetchMeta, isProfileUrl, normalizeUrl, youtubeEmbed, type LinkMeta,
 } from './lib/urlTools'
 import {
   TEMPLATES, ASPECTS, generateVideo, type TemplateId, type AspectId,
@@ -13,7 +13,7 @@ import {
 import {
   API_BASE_URL, apiUrl, cancelExplorerJob, cancelHybridJob, createAnalysisJob, createExplorerJob, createHybridJob, createVercelRenderJob, hybridApiEnabled, hybridCaptionsUrl, hybridDownloadUrl, vercelServerlessEnabled, waitForAnalysis, waitForExplorerJob, waitForHybridJob,
 } from './lib/api'
-import { explorerLinkMeta, explorerSceneCount, explorerStoryboard, type ExplorerJob } from './lib/explorer'
+import { canResumeExplorerJob, canReuseExplorerJob, explorerLinkMeta, explorerSceneCount, explorerStoryboard, isExplorerTimeout, type ExplorerJob } from './lib/explorer'
 import ExplorerPanel from './components/ExplorerPanel'
 import QualityPanel from './components/QualityPanel'
 import { canUseVercelCpu } from './lib/runtime'
@@ -94,6 +94,8 @@ const STAGE_LABELS: Record<string, string> = {
   loading_voice: 'Loading the narration voice',
   creating_music: 'Creating the music bed',
   reading_page: 'Reading the public page',
+  exploring: 'Exploring public website pages',
+  report_ready: 'Preparing website analysis',
   analyzing_page: 'Extracting key points and source coverage',
   analysis_complete: 'Analysis ready',
   completed: 'Video ready',
@@ -106,6 +108,7 @@ export default function App() {
   const [meta, setMeta] = useState<LinkMeta | null>(null)
   const [analysisJobId, setAnalysisJobId] = useState<string | null>(null)
   const [analysisReceiptId, setAnalysisReceiptId] = useState<string | null>(null)
+  const [explorerAnalysisJobId, setExplorerAnalysisJobId] = useState<string | null>(null)
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null)
   const [explorerJob, setExplorerJob] = useState<ExplorerJob | null>(null)
   const [explorerError, setExplorerError] = useState('')
@@ -163,12 +166,12 @@ export default function App() {
   const qualityReport = inspectStoryboard(storyboard, { expectedDuration: duration, aspect })
   const creativeVariations = createCreativeVariations(storyboard, templateId)
 
-  const stopExplorer = useCallback(() => {
+  const stopExplorer = useCallback((cancel = true) => {
     explorerController.current?.abort()
     explorerController.current = null
     const id = explorerJobRef.current
     explorerJobRef.current = null
-    if (id) void cancelExplorerJob(id).catch(() => {})
+    if (id && cancel) void cancelExplorerJob(id).catch(() => {})
     setExplorerBusy(false)
   }, [])
 
@@ -239,45 +242,78 @@ export default function App() {
   }, [])
 
   const analyze = useCallback(async (raw: string) => {
-    stopExplorer()
+    const url = normalizeUrl(raw)
+    if (!url) {
+      stopExplorer()
+      analysisController.current?.abort()
+      analysisController.current = null
+      setError('That doesn’t look like a valid URL. Try pasting a full link like https://example.com')
+      setPhase('error')
+      return
+    }
+    const isVercelAnalysis = vercelServerlessEnabled
+    const requiresWebsiteExploration = isVercelAnalysis && !isProfileUrl(url)
+    const useWebsiteExplorer = requiresWebsiteExploration && useVercelCpu
+    const resumeExplorerJobId = useWebsiteExplorer && explorerJob && canReuseExplorerJob(explorerJob, url)
+      ? explorerJob.id : null
+    // Retrying Analyze must not cancel a durable job whose polling timed out.
+    // A completed report can also be reused; a different URL or an unavailable
+    // explorer still supersedes it explicitly.
+    stopExplorer(!resumeExplorerJobId)
+    if (resumeExplorerJobId) explorerJobRef.current = resumeExplorerJobId
     analysisController.current?.abort()
     const controller = new AbortController()
     analysisController.current = controller
     analysisJobRef.current = null
     let queuedAnalysisId: string | null = null
-    const url = normalizeUrl(raw)
-    if (!url) {
-      setError('That doesn’t look like a valid URL. Try pasting a full link like https://example.com')
-      setPhase('error')
-      return
-    }
+    let exploredReport: ExplorerJob['report'] = null
+    let retainAnalysisJob = false
     setError('')
+    setMeta(null)
+    setStoryboard([])
     setAnalysisNotice(null)
     setAnalysisJobId(null)
     setAnalysisReceiptId(null)
+    setExplorerAnalysisJobId(null)
     setPhase('loading-meta')
     setProgress(0)
     setStage('queued')
     setVideoUrl(null)
     setCaptionsUrl(null)
     setCompositor(null)
+    if (useWebsiteExplorer) setExplorerBusy(true)
     try {
+      if ((hybridApiEnabled || vercelServerlessEnabled) && !useVercelCpu) {
+        const message = !cpuDaemonChecked
+          ? 'Website analysis runtime is still being checked. Try Analyze again shortly.'
+          : 'Website analysis requires the Vercel CPU Daemon in this environment. No analysis was completed; try again when it is available.'
+        setAnalysisNotice(message)
+        throw new Error(message)
+      }
       let m: LinkMeta
       if (hybridApiEnabled || vercelServerlessEnabled) {
         try {
-          const isVercelAnalysis = vercelServerlessEnabled
           const resumeCursor = isVercelAnalysis ? savedAnalysisCursor(url) : null
           const queued = await createAnalysisJob(url, controller.signal, (update) => {
             setStage(update.stage)
             setProgress(update.progress)
-            if (isVercelAnalysis) saveAnalysisCursor(url, update.nextCursor || null)
-          }, resumeCursor)
-          queuedAnalysisId = isVercelAnalysis ? null : queued.id
-          analysisJobRef.current = queuedAnalysisId
+            if (update.explorerJob) {
+              setExplorerJob(update.explorerJob)
+              explorerJobRef.current = update.explorerJob.id
+            }
+            // Vercel receipt IDs are resume cursors, not legacy jobs to cancel.
+            if (!isVercelAnalysis && update.analysisJobId) queuedAnalysisId = update.analysisJobId
+            if (update.explorerJobId) setExplorerAnalysisJobId(update.explorerJobId)
+            if (update.nextCursor) saveAnalysisCursor(url, update.nextCursor)
+          }, resumeCursor, aspect, useWebsiteExplorer, resumeExplorerJobId)
+          queuedAnalysisId = isVercelAnalysis ? null : (queued.analysisJobId || queued.id)
+          analysisJobRef.current = isVercelAnalysis ? null : queuedAnalysisId
           setStage(queued.stage)
           setProgress(queued.progress)
           if (isVercelAnalysis && queued.status !== 'completed') {
-            throw new Error('Vercel analysis did not finish; analyze the page again')
+            throw new Error(useWebsiteExplorer
+              ? 'Website exploration did not finish; analyze the page again'
+              : 'Vercel analysis did not finish; analyze the page again')
           }
           const result = queued.status === 'completed'
             ? queued
@@ -286,15 +322,28 @@ export default function App() {
               setProgress(update.progress)
             }, controller.signal)
           if (!result.meta) throw new Error('The analysis did not include link metadata')
+          exploredReport = result.explorerJob?.report || null
           m = { ...result.meta, url, analysis: result.analysis }
           if (isVercelAnalysis && result.analysis?.profile && result.analysis.profile.complete !== true) {
             setAnalysisNotice('Public profile coverage is incomplete. Finish pagination before generating a profile video.')
           }
-          if (isVercelAnalysis) setAnalysisReceiptId(result.analysisJobId || null)
-          else setAnalysisJobId(queued.id)
+          if (isVercelAnalysis) {
+            setAnalysisReceiptId(result.analysisJobId || null)
+            setExplorerAnalysisJobId(result.explorerJobId || null)
+          } else setAnalysisJobId(queued.id)
           analysisJobRef.current = null
         } catch (error) {
           if (controller.signal.aborted || (error as Error)?.name === 'AbortError') throw error
+          if (useWebsiteExplorer) {
+            // Keep the server-side explorer job available for a later status check.
+            // Never replace a failed exploration with basic metadata as though
+            // the requested website analysis had succeeded.
+            retainAnalysisJob = true
+            const message = error instanceof Error ? error.message : 'Website exploration failed.'
+            const resumeHint = isExplorerTimeout(error) ? ' The exploration job can be checked again later.' : ''
+            setAnalysisNotice(`${message}${resumeHint}`)
+            throw error
+          }
           if (queuedAnalysisId) {
             await cancelHybridJob(queuedAnalysisId).catch(() => {})
             queuedAnalysisId = null
@@ -316,25 +365,34 @@ export default function App() {
       }
       if (controller.signal.aborted || analysisController.current !== controller) return
       setMeta(m)
-      setStoryboard(createStoryboard(m, duration))
+      const exploredScenes = exploredReport ? explorerStoryboard(exploredReport, duration) : []
+      if (exploredScenes.length) setDuration(storyboardDuration(exploredScenes))
+      setStoryboard(exploredScenes.length ? exploredScenes : createStoryboard(m, duration))
       setScript('')
       setScriptDirty(false)
       setAudioWarning(null)
       setPhase('ready')
     } catch (error) {
-      if (queuedAnalysisId) await cancelHybridJob(queuedAnalysisId).catch(() => {})
+      if (queuedAnalysisId && !retainAnalysisJob && !useWebsiteExplorer) {
+        await cancelHybridJob(queuedAnalysisId).catch(() => {})
+      }
       if (controller.signal.aborted || (error as Error)?.name === 'AbortError' || analysisController.current !== controller) return
       setError(error instanceof Error ? error.message : 'Could not read that link. Check the URL and try again.')
       setPhase('error')
     } finally {
-      if (analysisController.current === controller) analysisController.current = null
-      if (queuedAnalysisId && analysisJobRef.current === queuedAnalysisId) analysisJobRef.current = null
+      if (analysisController.current === controller) {
+        analysisController.current = null
+        if (useWebsiteExplorer) setExplorerBusy(false)
+      }
+      if (!retainAnalysisJob && queuedAnalysisId && analysisJobRef.current === queuedAnalysisId) {
+        analysisJobRef.current = null
+      }
     }
-  }, [duration, stopExplorer])
+  }, [aspect, cpuDaemonChecked, duration, explorerJob, stopExplorer, useVercelCpu])
 
   const startExplorer = useCallback(async (raw: string) => {
     if (!useVercelCpu) {
-      setExplorerError('Website exploration requires a runtime with the Vercel Queue and CPU Daemon. You can still use the browser Studio.')
+      setExplorerError('Website exploration requires the Vercel Queue and CPU Daemon. You can still use the browser Studio.')
       return
     }
     const url = normalizeUrl(raw)
@@ -342,57 +400,82 @@ export default function App() {
       setExplorerError('Enter a valid HTTP or HTTPS URL before exploring.')
       return
     }
-    stopExplorer()
+    const existingId = explorerJobRef.current
+    const existingJob = explorerJob
+    const canResume = Boolean(existingId && canResumeExplorerJob(existingJob, url))
+    if (!canResume) stopExplorer()
     const controller = new AbortController()
     explorerController.current = controller
     setExplorerBusy(true)
     setExplorerError('')
-    setExplorerJob(null)
-    let jobId: string | null = null
+    if (!canResume) setExplorerJob(null)
+    let jobId: string | null = canResume ? existingId : null
+    let retainExplorerJob = false
     try {
-      const created = await createExplorerJob({
-        url, aspect, maxPages: 3, maxDepth: 1, viewport: 'desktop', includeImages: true,
-      }, controller.signal)
-      jobId = created.id
-      explorerJobRef.current = jobId
-      setExplorerJob(created)
-      const result = await waitForExplorerJob(jobId, (update) => {
+      if (!jobId) {
+        const created = await createExplorerJob({
+          url, aspect, maxPages: 3, maxDepth: 1, viewport: 'desktop', includeImages: true,
+        }, controller.signal)
+        jobId = created.id
+        explorerJobRef.current = jobId
+        setExplorerJob(created)
+      }
+      const activeJobId = jobId
+      if (!activeJobId) throw new Error('Website exploration could not be started')
+      const result = await waitForExplorerJob(activeJobId, (update) => {
         if (explorerController.current === controller) setExplorerJob(update)
       }, controller.signal)
       if (explorerController.current === controller) setExplorerJob(result)
     } catch (caught) {
       if (controller.signal.aborted || explorerController.current !== controller || (caught as Error)?.name === 'AbortError') return
-      setExplorerError(caught instanceof Error ? caught.message : 'Website exploration failed. Please try again.')
-      if (jobId) await cancelExplorerJob(jobId).catch(() => {})
+      const message = caught instanceof Error ? caught.message : 'Website exploration failed. Please try again.'
+      if (isExplorerTimeout(caught)) {
+        retainExplorerJob = true
+        setExplorerError(`${message} Job ${jobId || ''} can be checked again later.`)
+      } else {
+        setExplorerError(message)
+        if (jobId) await cancelExplorerJob(jobId).catch(() => {})
+      }
     } finally {
       if (explorerController.current === controller) {
         explorerController.current = null
         setExplorerBusy(false)
       }
-      if (explorerJobRef.current === jobId) explorerJobRef.current = null
+      if (!retainExplorerJob && explorerJobRef.current === jobId) explorerJobRef.current = null
     }
-  }, [stopExplorer, aspect, useVercelCpu])
+  }, [explorerJob, stopExplorer, aspect, useVercelCpu])
 
   const applyExplorer = () => {
-    const report = explorerJob?.status === 'completed' ? explorerJob.report : null
-    if (!report || report.mode !== 'read-only') return
-    const nextMeta = explorerLinkMeta(report)
+    if (!explorerJob || explorerJob.status !== 'completed' || !explorerJob.report) return
+    const report = explorerJob.report
+    if (report.mode !== 'read-only') return
+    const reportMeta = explorerLinkMeta(report)
     const sceneCount = explorerSceneCount(report)
-    if (!nextMeta || sceneCount === 0) {
+    if (!reportMeta || sceneCount === 0) {
       setExplorerError('This exploration did not include a usable storyboard. Try a different public page.')
       return
+    }
+    // Keep the server-observed job URL for receipt matching. The public report
+    // intentionally removes query strings, but the durable job retains them.
+    const sourceUrl = explorerJob.url || reportMeta.url
+    const nextMeta: LinkMeta = {
+      ...reportMeta,
+      url: sourceUrl,
+      analysis: reportMeta.analysis ? { ...reportMeta.analysis, sourceUrl } : reportMeta.analysis,
     }
     const nextDuration = Math.max(6, sceneCount, Math.min(60, duration))
     const nextStoryboard = explorerStoryboard(report, nextDuration)
     analysisController.current?.abort()
     if (analysisJobRef.current) void cancelHybridJob(analysisJobRef.current).catch(() => {})
     analysisJobRef.current = null
+    explorerJobRef.current = vercelServerlessEnabled ? explorerJob.id : null
     setInput(nextMeta.url)
     setMeta(nextMeta)
     setDuration(nextDuration)
     setStoryboard(nextStoryboard)
     setAnalysisJobId(null)
     setAnalysisReceiptId(null)
+    setExplorerAnalysisJobId(vercelServerlessEnabled ? explorerJob.id : null)
     setAnalysisNotice(null)
     setScript('')
     setScriptDirty(false)
@@ -467,6 +550,7 @@ export default function App() {
           url: meta.url, template: templateId, aspect, durationSec: duration,
           aiClips: useVercelCpu ? false : aiClips, narration, music,
           analysisJobId: useVercelCpu ? analysisReceiptId : analysisJobId,
+          explorerJobId: useVercelCpu ? explorerAnalysisJobId : null,
           includeProfile: true,
           script: useVercelCpu ? (scriptDirty ? script : visibleScript) : undefined,
           voice,
@@ -637,7 +721,13 @@ export default function App() {
             {!meta ? (
               <div className="empty-state">
                 <MousePointerClick size={40} />
-                <p>Paste a public URL above and hit <b>Analyze</b>.<br />{vercelServerlessEnabled || hybridApiEnabled ? 'A worker will read the page, extract key points, and check public profile coverage.' : 'Connect the API for page analysis; basic link metadata works offline.'}</p>
+                <p>Paste a public URL above and hit <b>Analyze</b>.<br />{vercelServerlessEnabled
+                ? useVercelCpu
+                  ? 'The read-only website explorer will capture public pages and extract evidence for the analysis.'
+                  : 'Website exploration requires the Vercel CPU Daemon. Browser rendering remains available.'
+                : hybridApiEnabled
+                  ? 'Remote Analyze requires an available CPU Daemon; the legacy analyzer is not used as a silent fallback.'
+                  : 'Connect the API for page analysis; basic link metadata works offline.'}</p>
               </div>
             ) : (
               <>

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { explorerLinkMeta, explorerSceneCount, explorerStoryboard } from '../../src/lib/explorer.ts'
+import { canResumeExplorerJob, canReuseExplorerJob, explorerLinkMeta, explorerSceneCount, explorerStoryboard, isExplorerTimeout } from '../../src/lib/explorer.ts'
+import { isProfileUrl } from '../../src/lib/urlTools.ts'
 
 const report = {
   mode: 'read-only',
@@ -50,4 +51,38 @@ test('explorer storyboard never produces an impossible short timeline', () => {
   assert.equal(scenes.length, 12)
   assert.equal(scenes.reduce((sum, scene) => sum + scene.duration, 0), 12)
   assert.deepEqual(explorerStoryboard({ ...report, plan: { scenes: [] } }, 18), [])
+})
+
+test('only a queued or processing job for the same URL can be resumed', () => {
+  const url = 'https://example.com/'
+  assert.equal(canResumeExplorerJob({ url, status: 'queued' }, url), true)
+  assert.equal(canResumeExplorerJob({ url, status: 'processing' }, url), true)
+  assert.equal(canResumeExplorerJob({ url, status: 'completed' }, url), false)
+  assert.equal(canResumeExplorerJob({ url: 'https://other.example/', status: 'processing' }, url), false)
+  assert.equal(canResumeExplorerJob(null, url), false)
+})
+
+test('a completed explorer report can supply analysis without another crawl', () => {
+  const url = 'https://example.com/'
+  assert.equal(canReuseExplorerJob({ url, status: 'completed' }, url), true)
+  assert.equal(canReuseExplorerJob({ url, status: 'processing' }, url), true)
+  assert.equal(canReuseExplorerJob({ url, status: 'failed' }, url), false)
+  assert.equal(canReuseExplorerJob({ url: 'https://other.example/', status: 'completed' }, url), false)
+})
+
+test('explorer timeout detection preserves the distinction from other failures', () => {
+  assert.equal(isExplorerTimeout(new Error('Website exploration timed out; the job can be checked again later')), true)
+  assert.equal(isExplorerTimeout(new Error('Website exploration failed')), false)
+  assert.equal(isExplorerTimeout('Website exploration timed out'), false)
+})
+
+test('profile roots stay on complete-profile analysis instead of landing-page exploration', () => {
+  assert.equal(isProfileUrl('https://instagram.com/example/'), true)
+  assert.equal(isProfileUrl('https://instagram.com/p/post-1/'), false)
+  assert.equal(isProfileUrl('https://tiktok.com/@example'), true)
+  assert.equal(isProfileUrl('https://www.youtube.com/@example'), true)
+  assert.equal(isProfileUrl('https://youtu.be/@example'), true)
+  assert.equal(isProfileUrl('https://www.youtube.com/channel'), true)
+  assert.equal(isProfileUrl('https://www.youtube.com/watch?v=example'), false)
+  assert.equal(isProfileUrl('https://example.com/article'), false)
 })

@@ -134,10 +134,20 @@ export function createApp({
     res.status(202).json(publicJob(job))
   }))
 
+  app.post('/api/explore', (req, res) => {
+    res.status(503).json({
+      error: 'Website exploration requires the Vercel CPU Daemon in this environment',
+      code: 'EXPLORER_NOT_CONFIGURED',
+    })
+  })
+
   app.post('/api/jobs', asyncRoute(async (req, res) => {
     const input = parseJobInput(req.body)
     let meta
     let analysis = null
+    if (input.explorerJobId) {
+      throw new ValidationError('Explorer analysis references require the Vercel CPU Daemon')
+    }
     if (input.analysisJobId) {
       const analysisJob = await store.get(input.analysisJobId)
       if (!analysisJob || analysisJob.kind !== 'analysis' || analysisJob.status !== 'completed' || !analysisJob.analysis) {

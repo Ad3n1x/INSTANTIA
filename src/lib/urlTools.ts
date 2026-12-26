@@ -101,6 +101,27 @@ export function detectKind(url: string): { kind: UrlKind; label: string } {
   return { kind: 'generic', label: 'Link' }
 }
 
+/** Profile roots need the existing complete-profile analysis, not a landing-page crawl. */
+export function isProfileUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    const host = (parsed.hostname || '').toLowerCase().replace(/^www\./, '')
+    const parts = parsed.pathname.split('/').filter(Boolean)
+    if ((host === 'instagram.com' || host.endsWith('.instagram.com'))) {
+      return parts.length === 1 && !['p', 'reel', 'tv', 'explore', 'accounts'].includes(parts[0])
+    }
+    if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) {
+      return parts.length === 1 && parts[0].startsWith('@')
+    }
+    if (host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be') {
+      // Keep this conservative and identical to the server-side profile guard.
+      // A profile receipt must never be replaced by a landing-page crawl.
+      return Boolean(parts[0]?.startsWith('@')) || ['channel', 'c', 'user'].includes(parts[0])
+    }
+  } catch { /* the caller has already normalized the URL */ }
+  return false
+}
+
 function fallbackTitle(url: string): string {
   try {
     const u = new URL(url)
